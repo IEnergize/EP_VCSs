@@ -1,0 +1,44 @@
+/* ---- sensor schematic ---- */
+svg.schematic { width: 100%; height: auto; display: block; max-height: 540px; }
+.schematic text { font-family: inherit; }
+.sc-t { fill: var(--text); } .sc-t2 { fill: var(--text-2); } .sc-lab { fill: var(--text); }
+.sc-shell { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; }
+.sc-ext { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.sc-cold { fill: var(--hx-cold); stroke: var(--s1); stroke-width: 1.2; }
+.sc-hot { fill: var(--hx-hot); stroke: var(--s2); stroke-width: 1.2; }
+.sc-part { fill: var(--surface); stroke: var(--text-2); stroke-width: 1.4; }
+.sc-line { stroke: var(--text-2); stroke-width: 1.4; }
+.sc-meter { fill: var(--surface); stroke: var(--r-power); stroke-width: 1.6; }
+.sc-meter.dashed { stroke-dasharray: 4 3; }
+.sc-pipe { stroke-width: 5; } .sc-pipe.cold { stroke: var(--s1); } .sc-pipe.hot { stroke: var(--s2); }
+.sc-air { stroke: var(--text-2); stroke-width: 2; stroke-dasharray: 7 4; }
+.sc-air.thick { stroke-width: 12; stroke-opacity: .25; stroke-dasharray: none; }
+.sc-refr { stroke: var(--text-2); stroke-width: 1.4; stroke-dasharray: 3 3; }
+.sc-wire { stroke: var(--r-power); stroke-width: 1.6; stroke-dasharray: 2 3; } .sc-wire.dashedw { stroke-opacity: .6; }
+.sc-bg { stroke: var(--surface); stroke-width: 2; }
+.sc-bg.r-input { fill: var(--r-input); } .sc-bg.r-load { fill: var(--r-load); } .sc-bg.r-verify { fill: var(--r-verify); } .sc-bg.r-power { fill: var(--r-power); }
+.sc-ring { fill: none; stroke-width: 1.5; stroke-dasharray: 3 2; } .sc-ring.r-verify { stroke: var(--r-verify); }
+.sc-leader { stroke-width: 1.4; }
+.sc-leader.r-input, .sc-dot.r-input { stroke: var(--r-input); fill: var(--r-input); }
+.sc-leader.r-load, .sc-dot.r-load { stroke: var(--r-load); fill: var(--r-load); }
+.sc-leader.r-verify, .sc-dot.r-verify { stroke: var(--r-verify); fill: var(--r-verify); }
+.sc-leader.r-power, .sc-dot.r-power { stroke: var(--r-power); fill: var(--r-power); }
+.sc-num { fill: var(--badge-text); }
+.sc-sensor { cursor: pointer; outline: none; }
+.sc-sensor.hot .sc-bg { stroke: var(--text); stroke-width: 3; }
+.sc-sensor.hot .sc-lab { font-weight: 700; }
+.role-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; margin-right: 14px; }
+.role-chip i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
+.role-chip.load i { border-radius: 3px; } .role-chip.power i { transform: rotate(45deg) scale(.85); border-radius: 2px; }
+.role-chip.verify i { outline: 1.5px dashed currentColor; outline-offset: 1.5px; }
+.role-chip.r-input i { background: var(--r-input); } .role-chip.r-load i { background: var(--r-load); }
+.role-chip.r-verify i { background: var(--r-verify); color: var(--r-verify); } .role-chip.r-power i { background: var(--r-power); }
+table.data tr.hot td { background: var(--accent-soft); }
+.snum { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; color: var(--badge-text); font-weight: 700; font-size: 12px; }
+.snum.hot { outline: 2px solid var(--text); }
+.snum.r-input { background: var(--r-input); } .snum.r-load { background: var(--r-load); border-radius: 4px; }
+.snum.r-verify { background: var(--r-verify); box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--r-verify); }
+.snum.r-power { background: var(--r-power); border-radius: 4px; transform: rotate(45deg); }
+.snum.r-power b { transform: rotate(-45deg); font-weight: 700; }
+ol.steps { margin: 6px 0 0 18px; padding: 0; } ol.steps li { margin-bottom: 4px; }
+.lead { color: var(--text-2); margin: 0 0 12px; max-width: 900px; }

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EnergyPlus Chiller &amp; Heat-Pump Model Explorer</title>
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t;}catch(e){}</script>
+<link rel="stylesheet" href="lib/katex.min.css">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/schematic.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <button id="menuBtn" class="btn ghost icon" title="Show / hide the model list" aria-label="Show or hide the model list" aria-expanded="true">&#9776;</button>
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c3-8 6-8 9 0s6 8 9 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <h1>Chiller &amp; Heat-Pump Model Explorer</h1>
+    <span class="sub">EnergyPlus empirical performance curves</span>
+  </div>
+  <div class="top-actions">
+    <label class="seg" title="Temperature unit">
+      <button data-unit="C" class="on">&deg;C</button><button data-unit="F">&deg;F</button>
+    </label>
+    <button id="themeBtn" class="btn ghost" title="Toggle light / dark">Theme</button>
+    <button id="datasetsBtn" class="btn ghost">Datasets</button>
+    <button id="helpBtn" class="btn ghost" title="How to use this tool">Help</button>
+    <label class="btn ghost" title="Parse another IDF file in the browser">Load IDF&hellip;<input id="idfFile" type="file" accept=".idf,.txt" hidden></label>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search name, manufacturer, model&hellip;" aria-label="Search models">
+      <div class="row2">
+        <select id="fDataset" aria-label="Dataset"></select>
+        <select id="fFamily" aria-label="Model family"></select>
+      </div>
+      <div class="row2">
+        <select id="fMfr" aria-label="Manufacturer"></select>
+        <select id="fComp" aria-label="Compressor / type"></select>
+      </div>
+      <div class="hint">Click a model to analyze it. Tick boxes to compare (up to 6).</div>
+      <div class="listmeta"><span id="count"></span><button id="clearSel" class="link">Clear selection</button></div>
+    </div>
+    <ul id="modelList" class="modellist" role="listbox" aria-multiselectable="true"></ul>
+  </aside>
+
+  <main class="main">
+    <div id="chips" class="chips"></div>
+    <nav id="tabs" class="tabs" role="tablist"></nav>
+    <div id="lead" class="tablead"></div>
+    <section id="content" class="content"></section>
+  </main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="help">
+  <h2>How to use the explorer</h2>
+  <ol>
+    <li><b>Pick a model</b> in the list (480 models from six EnergyPlus datasets). Filter by dataset, type, manufacturer or compressor.</li>
+    <li><b>Read the tabs left to right:</b> <i>Overview</i> (what it is and what the power number covers), <i>Equations</i> (math and coefficients), <i>Measurements</i> (which sensors to install, with a schematic), <i>Flowchart</i> (how measurements become power), <i>Curves</i> (how it behaves).</li>
+    <li><b>Try operating points:</b> in Flowchart and Curves, move the sliders; every number and chart updates. Amber means the input is outside the range the curves were fitted on.</li>
+    <li><b>Compare:</b> tick two or more models in the list. Models of the same type overlay directly; different types are compared on common axes.</li>
+    <li><b>Share a view:</b> the address bar always holds your selection, tab and unit.</li>
+  </ol>
+  <p class="small muted">Electric power in this tool is the compressor-level (gross) power of the unit; each model's Overview states exactly what is and is not included.</p>
+  <form method="dialog"><button class="btn primary">Got it</button></form>
+</dialog>
+<div id="tip" class="tip" hidden></div>
+<script src="lib/katex.min.js"></script>
+<script src="lib/plotly.min.js"></script>
+<script src="data/models.js"></script>
+<script src="js/idf-parser.js"></script>
+<script src="js/curves.js"></script>
+<script src="js/families.js"></script>
+<script src="js/flowchart.js"></script>
+<script src="js/schematics.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/app.js"></script>
+<script src="js/views.js"></script>
+</body>
+</html>
