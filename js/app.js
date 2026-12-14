@@ -34,7 +34,11 @@
     }
   };
   App.tex = (s, display) => { try { return katex.renderToString(s, { displayMode: !!display, throwOnError: false, strict: false }); } catch (e) { return esc(s); } };
-  App.note = (text) => esc(text).replace(/\$([^$]+)\$/g, (m, t) => App.tex(t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), false));
+  App.note = (text) => esc(text).split(/(\$[^$]+\$)/).map((seg) => {
+    if (/^\$[^$]+\$$/.test(seg)) return App.tex(seg.slice(1, -1).replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), false);
+    // plain-text symbols such as Q_full, T_chw,s, PLR_max -> subscripts
+    return seg.replace(/\b([A-Za-z]{1,4})_([A-Za-z0-9]+(?:,[A-Za-z0-9]+)?)\b/g, (m, base, sub) => App.tex(base + '_{' + sub + '}', false));
+  }).join('');
   App.getModel = (id) => App.byId.get(id);
   App.active = () => App.getModel(S.active);
   App.getOp = (m) => (S.ops[m.id] = S.ops[m.id] || Families.defaultOp(m));
@@ -45,7 +49,7 @@
   const rebuildIndex = () => { App.byId = new Map(App.MODELS.map((m) => [m.id, m])); };
 
   /* axis descriptors per curve role (also used for markers / fixed values) */
-  App.argMap = function (m, role) {
+  const argMap0 = function (m, role) {
     const c = m.curves[role], f = m.family;
     const T = (key, name) => ({ key, kind: 'T', name }), R = (key, name) => ({ key, kind: 'r', name }), Tn = (key, name) => ({ key, kind: 'Tn', name });
     if (f === 'chillerEIR') return role === 'eirfplr' ? [R('plr', 'Part-load ratio')] : [T('Tchw_s', 'Leaving chilled-water T'), T('Tcond', /air/i.test(m.rated.condenserType) ? 'Entering condenser air T' : 'Entering condenser water T')];
@@ -65,10 +69,22 @@
     }
     return c.vars.map((v) => R(v, v));
   };
+  App.argMap = (m, role) => argMap0(m, role).map((x) => Object.assign(x, { sym: App.keySym(m, x.key) }));
   App.toDisp = (kind, a) => (kind === 'T' ? App.dispT(a) : kind === 'Tn' ? App.dispT(a * TREF - 273.15) : a);
   App.fromDisp = (kind, d) => (kind === 'T' ? App.fromDispT(d) : kind === 'Tn' ? (App.fromDispT(d) + 273.15) / TREF : d);
-  App.axisLabel = (a) => a.name + (a.kind === 'r' ? '' : ' (' + App.tUnit() + ')');
-  App.ROLE_TITLE = { capft: 'Capacity f(T)', eirft: 'EIR f(T)', eirfplr: 'EIR f(PLR)', capfff: 'Capacity f(air flow)', eirfff: 'EIR f(air flow)', plf: 'Part-load fraction', cap: 'Capacity ratio', pwr: 'Power ratio', sens: 'Sensible capacity ratio', defrosteirft: 'Defrost EIR f(T)' };
+  App.axisLabel = (a) => a.name + (a.sym ? ' ' + App.texHtml(a.sym) : '') + (a.kind === 'r' ? '' : ' (' + App.tUnit() + ')');
+  App.axisName = (a) => a.name + (a.sym ? ' (' + App.texPlain(a.sym) + ')' : '');
+  App.ROLE_TITLE = { capft: 'CAPFT: capacity vs. temperature', eirft: 'EIRFT: EIR vs. temperature', eirfplr: 'EIRFPLR: EIR vs. part-load ratio', capfff: 'CAPFFF: capacity vs. air flow', eirfff: 'EIRFFF: EIR vs. air flow', plf: 'PLF: part-load fraction vs. PLR', cap: 'f_Q: capacity ratio', pwr: 'f_P: power ratio', sens: 'f_S: sensible capacity ratio', defrosteirft: 'Defrost EIR vs. temperature' };
+  App.ROLE_ABBR = { capft: 'CAPFT', eirft: 'EIRFT', eirfplr: 'EIRFPLR', capfff: 'CAPFFF', eirfff: 'EIRFFF', plf: 'PLF', cap: 'f_Q', pwr: 'f_P', sens: 'f_S', defrosteirft: 'Defrost EIRFT' };
+  /* symbols: LaTeX -> plain 'T_chw,s' -> HTML with <sub> (used by tables, KPIs, Plotly titles) */
+  App.texPlain = (tex) => String(tex || '').replace(/\\mathit/g, '').replace(/\\dot V/g, 'V\u0307').replace(/\\dot m/g, 'm\u0307').replace(/\\ |\\,/g, ' ').replace(/_\{([^}]*)\}/g, '_$1').replace(/[{}\\]/g, '');
+  App.symHtml = (text) => esc(text).replace(/\b([A-Za-z]{1,4}\u0307?)_([A-Za-z0-9]+(?:,[A-Za-z0-9]+)?)\b/g, '$1<sub>$2</sub>');
+  App.texHtml = (tex) => App.symHtml(App.texPlain(tex));
+  App.keySym = (m, key) => {
+    const ms = FAMS[m.family].measurements(m), mm = ms.find((x) => x.key === (key === 'plrIn' ? 'plr' : key));
+    if (mm) return mm.sym;
+    return { Tcl: 'T_{cond,l}', plr: 'PLR', plrIn: 'PLR' }[key] || '';
+  };
 
   /* ---------- model metadata for filters ---------- */
   const mfrOf = (m) => (m.meta.Manufacturer || (m.dataset.startsWith('Resid') ? 'NREL (generic)' : m.dataset.startsWith('PerfC') ? 'EnergyPlus (generic)' : '—')).replace(/\/.*$/, '').trim();
@@ -109,15 +125,23 @@
       return `<li data-id="${esc(m.id)}" class="${act ? 'active' : ''}" role="option" tabindex="0" aria-selected="${checked}"><input type="checkbox" aria-label="Compare ${esc(m.name)}" ${checked ? 'checked' : ''}><div><div class="mi-name">${dot}${esc(m.name)}</div><div class="mi-sub">${esc(modelSub(m))}${cap ? ' · ' + (cap / 1000).toFixed(cap < 1e5 ? 1 : 0) + ' kW' : ''}${m.rated.cop ? ' · COP ' + (+m.rated.cop).toFixed(2) : ''}</div></div></li>`;
     }).join('');
   }
+  function leaveDatasets() {
+    if (S.tab !== 'datasets') return;
+    S.tab = S.prevTab && S.prevTab !== 'datasets' ? S.prevTab : 'overview';
+    if ((S.tab === 'compare' && S.sel.length < 2) || !S.active) S.tab = 'overview';
+  }
+  function openDatasets() { if (S.tab !== 'datasets') S.prevTab = S.tab; S.tab = 'datasets'; render(); }
+  App.openDatasets = openDatasets;
   function toggleSel(id, on) {
     const i = S.sel.indexOf(id);
     if (on && i < 0) { if (S.sel.length >= MAXSEL) { App.toast('At most ' + MAXSEL + ' models can be compared.'); renderList(); return; } S.sel.push(id); S.active = id; if (S.sel.length === 2) S.tab = 'compare'; }
     if (!on && i >= 0) { S.sel.splice(i, 1); if (S.active === id) S.active = S.sel[0] || null; if (S.sel.length < 2 && S.tab === 'compare') S.tab = 'overview'; }
+    leaveDatasets();
     render();
   }
   function pick(id) {
     if (!S.sel.includes(id)) { S.sel = [id]; if (S.tab === 'compare' || S.tab === 'datasets') S.tab = 'overview'; }
-    S.active = id; render();
+    S.active = id; leaveDatasets(); render();
   }
 
   /* ---------- hash persistence ---------- */
@@ -142,10 +166,15 @@
     }).join('');
   }
   function renderTabs() {
-    if (!S.active && S.tab !== 'datasets') { $('#tabs').innerHTML = ''; return; }
-    $('#tabs').innerHTML = S.tab === 'datasets' ? '<button class="on">Datasets</button>' : TABS.map(([k, l]) => {
-      const dis = (!S.active) || (k === 'compare' && S.sel.length < 2);
-      return `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}" ${dis ? 'disabled' : ''} ${k === 'compare' && S.sel.length < 2 ? 'title="Tick two or more models in the list to compare"' : ''}>${l}</button>`;
+    const closeBtn = '<button class="on" data-close title="Close the datasets page">Datasets <span class="x" aria-hidden="true">\u00D7</span><span class="sr">close</span></button>';
+    if (S.tab === 'datasets') {
+      $('#tabs').innerHTML = (S.active ? TABS.map(([k, l]) => `<button data-tab="${k}" ${k === 'compare' && S.sel.length < 2 ? 'disabled' : ''}>${l}</button>`).join('') : '') + closeBtn;
+      return;
+    }
+    if (!S.active) { $('#tabs').innerHTML = ''; return; }
+    $('#tabs').innerHTML = TABS.map(([k, l]) => {
+      const dis = k === 'compare' && S.sel.length < 2;
+      return `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}" ${dis ? 'disabled title="Tick two or more models in the list to compare"' : ''}>${l}</button>`;
     }).join('');
   }
 
@@ -164,7 +193,7 @@
     $$('.chart', host).forEach((el) => { try { Plotly.purge(el); } catch (e) { /* ignore */ } });
     host.scrollTop = 0;
     $('#lead').textContent = (S.active || S.tab === 'datasets') ? (LEAD[S.tab] || '') : '';
-    if (S.tab === 'datasets') { host.innerHTML = datasetsView(); return; }
+    if (S.tab === 'datasets') { host.innerHTML = datasetsView(); $('#closeDatasets', host).addEventListener('click', () => { leaveDatasets(); render(); }); return; }
     const m = App.active();
     if (!m) { host.innerHTML = emptyView(); bindEmpty(host); return; }
     const view = App.views[S.tab] || App.views.overview;
@@ -185,7 +214,7 @@
       const m = k === 'air' ? App.MODELS.find((x) => x.dataset === 'AirCooledChiller.idf') : App.MODELS.find((x) => x.family === k && (k !== 'dxCool' || x.dataset.startsWith('Rooftop')) && (k !== 'chillerEIR' || x.dataset === 'Chillers.idf'));
       if (m) pick(m.id);
     }));
-    const g = $('#goDatasets', host); if (g) g.addEventListener('click', () => { S.tab = 'datasets'; render(); });
+    const g = $('#goDatasets', host); if (g) g.addEventListener('click', () => openDatasets());
     const hp = $('#goHelp', host); if (hp) hp.addEventListener('click', () => $('#help').showModal());
   }
 
@@ -204,6 +233,17 @@
     condenserType: ['Condenser type', (v) => v], fanPowerRatio: ['Condenser fan power ratio (W/W)', (v) => v], fracRejected: ['Fraction of compressor power rejected to condenser', (v) => v], chwLowerLimit: ['Leaving chilled-water lower limit', (v) => App.fmtU('T', v)], flowMode: ['Chiller flow mode', (v) => v], eirfplrType: ['EIRFPLR curve type', (v) => v],
     shr: ['Gross rated sensible heat ratio', (v) => v], airflow: ['Rated air flow', (v) => (v * 1000).toFixed(0) + ' L/s'], bypass: ['Fraction of air bypassed around coil', (v) => v],
   };
+  function ratedLabel(m, k) {
+    const sfx = (m.kind === 'chiller' || m.family === 'w2a') ? 'ref' : 'rated';
+    const map = {
+      capacity: (sfx === 'ref' ? 'Reference capacity' : 'Rated capacity') + ' Q_' + sfx, cop: (sfx === 'ref' ? 'Reference COP' : 'Rated COP') + ' COP_' + sfx,
+      chwLeaveT: 'Reference leaving chilled-water temperature', condT: 'Reference condenser temperature (' + (m.family === 'chillerReformEIR' ? 'leaving' : 'entering') + ')',
+      chwFlow: 'Reference chilled-water flow', condFlow: 'Reference condenser-water flow', minPLR: 'Minimum part-load ratio PLR_min', maxPLR: 'Maximum part-load ratio PLR_max', optPLR: 'Optimum part-load ratio',
+      minUnloading: 'Minimum unloading ratio PLR_unload', condenserType: 'Condenser type', fanPowerRatio: 'Condenser fan power ratio r_fan (W/W)', fracRejected: 'Fraction of compressor power rejected to condenser f_rej',
+      chwLowerLimit: 'Leaving chilled-water lower limit', flowMode: 'Chiller flow mode', eirfplrType: 'EIRFPLR curve type', shr: 'Gross rated sensible heat ratio', airflow: 'Rated air flow', bypass: 'Fraction of air bypassed around coil',
+    };
+    return map[k] || RATED_LABELS[k][0];
+  }
   function normCheck(m) {
     const r = m.rated, out = [];
     const ev = (c, a) => Curves.value(c, a);
@@ -230,14 +270,14 @@
         ${Families.defaultOp(m).userRated ? '<div class="note warn">This dataset has no rated capacity / COP for this model. The Flowchart and Curves tabs use editable placeholder values (10 kW, COP 3.5); per-unit curve shapes are unaffected.</div>' : ''}
       </div>
       <div class="grid2">
-        <div class="card"><h3>Catalogue / rated values</h3>${rated.length ? `<table class="kv">${rated.map(([k, v]) => `<tr><td>${esc(RATED_LABELS[k][0])}</td><td>${esc(RATED_LABELS[k][1](v))}</td></tr>`).join('')}</table>` : '<span class="muted">None in the dataset (curve-only).</span>'}
+        <div class="card"><h3>Catalogue / rated values</h3>${rated.length ? `<table class="kv">${rated.map(([k, v]) => `<tr><td>${App.symHtml(ratedLabel(m, k))}</td><td>${esc(RATED_LABELS[k][1](v))}</td></tr>`).join('')}</table>` : '<span class="muted">None in the dataset (curve-only).</span>'}
           ${m.rated.rawRated ? `<h4>Rated conditions (from IDF header)</h4><div class="small muted">${rawRated(m)}</div>` : ''}</div>
         <div class="card"><h3>Metadata (IDF comments)</h3>${meta.length ? `<table class="kv">${meta.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>` : '<span class="muted">No metadata.</span>'}</div>
       </div>
       <div class="card"><h3>Curve normalisation check</h3><div class="small muted" style="margin-bottom:6px">Curves are normally 1.0 at the reference point. Values far from 1 mean the curve fit has residual error there.</div>
         <table class="kv">${nc.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.toFixed(3)} ${Math.abs(v - 1) > 0.05 ? '<span class="badge warn">&gt;5% off 1.0</span>' : '<span class="badge ok">ok</span>'}</td></tr>`).join('')}</table></div>
       <div class="card"><h3>Curves in this model</h3><table class="data"><tr><th>Role</th><th>IDF curve name</th><th>Type</th><th>Inputs and valid ranges</th><th>Output limits</th></tr>
-        ${Object.entries(m.curves).map(([role, c]) => `<tr><td>${esc(App.ROLE_TITLE[role] || role)}</td><td>${esc(c.name)}</td><td>${esc(c.type)}</td><td>${c.vars.map((v) => esc(v) + ': ' + c.limits[v].map((x) => (x === null ? '–' : +(+x).toFixed(4))).join(' … ')).join('<br>')}</td><td>${c.outLimits ? c.outLimits.map((x) => (x === null ? '–' : x)).join(' … ') : 'none'}</td></tr>`).join('')}</table></div>
+        ${Object.entries(m.curves).map(([role, c]) => `<tr><td>${App.symHtml(App.ROLE_TITLE[role] || role)}</td><td>${esc(c.name)}</td><td>${esc(c.type)}</td><td>${c.vars.map((v) => esc(v) + ': ' + c.limits[v].map((x) => (x === null ? '–' : +(+x).toFixed(4))).join(' … ')).join('<br>')}</td><td>${c.outLimits ? c.outLimits.map((x) => (x === null ? '–' : x)).join(' … ') : 'none'}</td></tr>`).join('')}</table></div>
       ${m.fields.length ? `<div class="card"><details><summary>IDF object fields</summary><table class="data"><tr><th>Field</th><th>Value</th></tr>${m.fields.map((f) => `<tr><td>${esc(f.label)}</td><td>${esc(f.v)}</td></tr>`).join('')}</table></details></div>` : ''}`;
   };
   function rawRated(m) {
@@ -251,10 +291,13 @@
   /* ---------- Equations ---------- */
   App.views.equations = function (host, m) {
     const blocks = FAMS[m.family].equations(m);
+    const syms = FAMS[m.family].symbols ? FAMS[m.family].symbols(m) : [];
     host.innerHTML = `<div class="card"><h3>Mathematical form &amp; coefficients</h3><div class="muted small">${esc(FAMS[m.family].title)}. Each block shows the general form, then the same equation with <b>${esc(m.name)}</b>'s coefficients substituted. Temperatures in the curves are in &deg;C unless stated; the app display unit does not change the coefficients.</div></div>` +
+      (syms.length ? `<div class="card"><h3>Symbols used</h3><div class="scroll-x"><table class="data"><tr><th>Symbol</th><th>Meaning</th></tr>${syms.map(([t, d]) => `<tr><td>${App.tex(t)}</td><td>${esc(d)}</td></tr>`).join('')}</table></div><div class="small muted" style="margin-top:6px">The same names are used in every Flowchart box.</div></div>` : '') +
       blocks.map((b) => {
         let h = `<div class="eqblock"><div class="eqlabel">${esc(b.title)}<button class="link copy" data-tex="${esc(b.numeric || b.general)}" title="Copy the equation as LaTeX">Copy LaTeX</button></div><div class="eq">${App.tex(b.general, true)}</div>`;
         if (b.numeric) h += `<div class="small muted">With this model's values:</div><div class="eq">${App.tex(b.numeric, true)}</div>`;
+        if (b.rows) h += '<table class="kv" style="margin-top:8px">' + b.rows.map(([k, val]) => `<tr><td>${App.symHtml(k)}</td><td>${App.symHtml(val)}</td></tr>`).join('') + '</table>';
         if (b.kind === 'curve') {
           const labels = Curves.termLabels(b.curve);
           h += `<div class="coef">${b.curve.coeffs.map((c, i) => `<span><b>c${i + 1} (${esc(labels[i] === '1' ? 'const' : labels[i])})</b>${esc(c)}</span>`).join('')}</div>`;
@@ -289,7 +332,7 @@
         <div class="small muted" style="margin-top:4px">${m.kind === 'chiller' ? 'Temperatures: immersion wells or strap-on RTDs. Flows: ultrasonic or magnetic meters with straight pipe runs.' : 'Air temperatures and humidities: use averaging grids of sensors, since air streams stratify.'} Accuracies mentioned are typical values, not requirements of the model.</div>
       </div>
       <div class="card"><h3>Sensor list</h3><div class="scroll-x"><table class="data" id="senTable"><tr><th>#</th><th>Sensor and location</th><th>Quantity</th><th>Role</th><th>Used for</th><th>Installation note</th></tr>
-        ${sch.sensors.map((s) => `<tr data-sn="${s.n}"><td><span class="snum r-${s.role}"><b>${s.n}</b></span></td><td><b>${esc(s.title)}</b><div class="small muted">${esc(s.where)}</div></td><td>${App.tex(s.measures)}</td><td>${roleChip(s.role)}${s.demoted ? '<div class="small muted">not an input of this unit’s curves</div>' : ''}</td><td class="small">${esc(s.why)}</td><td class="small">${esc(s.notes)}</td></tr>`).join('')}</table></div></div>
+        ${sch.sensors.map((s) => `<tr data-sn="${s.n}"><td><span class="snum r-${s.role}"><b>${s.n}</b></span></td><td><b>${esc(s.title)}</b><div class="small muted">${esc(s.where)}</div></td><td>${App.tex(s.measures)}</td><td>${roleChip(s.role)}${s.demoted ? '<div class="small muted">not an input of this unit’s curves</div>' : ''}</td><td class="small">${App.symHtml(s.why)}</td><td class="small">${App.symHtml(s.notes)}</td></tr>`).join('')}</table></div></div>
       <div class="card"><h3>Model inputs and their valid ranges</h3>
         <div class="muted small" style="margin-bottom:8px">Ranges are the fitted range of the curves that use the variable. Outside the range EnergyPlus clamps the input; this app flags it in amber.</div>
         <div class="scroll-x"><table class="data"><tr><th>Symbol</th><th>Measurement</th><th>Type</th><th>Valid range</th><th>Sensor #</th><th>Used in</th></tr>
@@ -300,16 +343,16 @@
       <div class="grid2">
         <div class="card"><h3>Calibration recipe</h3>
           <div class="small muted">How to derive or re-fit the curve coefficients from field or lab data using the sensors above.</div>
-          <ol class="steps">${cal.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
+          <ol class="steps">${cal.steps.map((x) => `<li>${App.symHtml(x)}</li>`).join('')}</ol>
           ${cal.eq.map((e) => `<div class="eq">${App.tex(e, true)}</div>`).join('')}
           <h4>Minimum data points</h4>
           <table class="data"><tr><th>Curve</th><th>Form</th><th class="num">Coefficients</th><th class="num">Minimum points</th><th class="num">Suggested</th></tr>
-          ${curveInfo.map((c) => `<tr><td>${esc(App.ROLE_TITLE[c.role] || c.role)}</td><td>${esc(c.type)}</td><td class="num">${c.n}</td><td class="num">${c.n}</td><td class="num">${Math.max(c.n * 3, 8)}</td></tr>`).join('')}</table>
+          ${curveInfo.map((c) => `<tr><td>${App.symHtml(App.ROLE_TITLE[c.role] || c.role)}</td><td>${esc(c.type)}</td><td class="num">${c.n}</td><td class="num">${c.n}</td><td class="num">${Math.max(c.n * 3, 8)}</td></tr>`).join('')}</table>
           <div class="small muted" style="margin-top:4px">Points must spread over the whole valid range of every input; a fit is only trustworthy inside the range it was fitted on.</div></div>
         <div class="card"><h3>Catalogue parameters <span class="muted small">(fixed per model, not measured)</span></h3>
-          ${rated.length ? `<table class="kv">${rated.map(([k, v]) => `<tr><td>${esc(RATED_LABELS[k][0])}</td><td>${esc(RATED_LABELS[k][1](v))}</td></tr>`).join('')}</table>` : '<span class="muted">The dataset provides none.</span>'}
+          ${rated.length ? `<table class="kv">${rated.map(([k, v]) => `<tr><td>${App.symHtml(ratedLabel(m, k))}</td><td>${esc(RATED_LABELS[k][1](v))}</td></tr>`).join('')}</table>` : '<span class="muted">The dataset provides none.</span>'}
           ${op.userRated ? '<div class="note warn">Rated capacity and COP are not in the dataset. Supply them in the Flowchart / Curves operating-point panel to get absolute power.</div>' : ''}
-          <h4>Outputs</h4><table class="kv">${fam.outputs.map(([k, l]) => `<tr><td>${esc(l)}</td><td>${esc(k)}</td></tr>`).join('')}</table>
+          <h4>Outputs</h4><table class="kv">${fam.outputs.map(([k, l, u, sym]) => `<tr><td>${esc(l)}</td><td>${App.tex(sym)}</td></tr>`).join('')}</table>
           <div class="small muted" style="margin-top:6px"><b>Not included in power:</b> ${esc(SCOPE[m.family][1])}</div></div>
       </div>`;
     const setHot = (n, on) => $$(`[data-sn="${n}"]`, host).forEach((el) => el.classList.toggle('hot', on));
@@ -331,7 +374,7 @@
     ];
     const counts = {}; App.MODELS.forEach((m) => { counts[m.dataset] = counts[m.dataset] || {}; counts[m.dataset][m.family] = (counts[m.dataset][m.family] || 0) + 1; });
     const oos = window.OUT_OF_SCOPE || {};
-    return `<div class="card"><h3>The six datasets</h3><div class="scroll-x"><table class="data"><tr><th>File</th><th>Represents</th><th>Models in this app</th><th>Details</th></tr>
+    return `<div class="toolbar"><button class="btn" id="closeDatasets">\u2715 Close datasets</button></div><div class="card"><h3>The six datasets</h3><div class="scroll-x"><table class="data"><tr><th>File</th><th>Represents</th><th>Models in this app</th><th>Details</th></tr>
       ${info.map(([f, t, d]) => `<tr><td><b>${esc(f)}</b></td><td>${esc(t)}</td><td>${Object.entries(counts[f] || {}).map(([k, n]) => `${n} × ${esc(FLABEL[k])}`).join('<br>')}${(oos[f] || []).length ? `<br><span class="muted">+ ${oos[f].length} out-of-scope objects (${[...new Set(oos[f].map((o) => o.type))].join(', ')})</span>` : ''}</td><td>${esc(d)}</td></tr>`).join('')}</table></div></div>
       <div class="card"><h3>Model forms in short</h3><ul>
         <li><b>Chillers</b> model a whole machine: reference capacity and COP, then three curves (capacity and EIR versus water temperatures, EIR versus part-load ratio).</li>
@@ -362,18 +405,25 @@
     });
     $('#chips').addEventListener('click', (e) => {
       const rm = e.target.closest('[data-rm]'); if (rm) { toggleSel(rm.dataset.rm, false); return; }
-      const c = e.target.closest('.chip'); if (c) { S.active = c.dataset.id; render(); }
+      const c = e.target.closest('.chip'); if (c) { S.active = c.dataset.id; leaveDatasets(); render(); }
     });
-    $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b && !b.disabled) { S.tab = b.dataset.tab; render(); } });
+    $('#tabs').addEventListener('click', (e) => {
+      if (e.target.closest('button[data-close]')) { leaveDatasets(); render(); return; }
+      const b = e.target.closest('button[data-tab]'); if (b && !b.disabled) { S.tab = b.dataset.tab; render(); }
+    });
     $$('.seg button').forEach((b) => b.addEventListener('click', () => { S.unit = b.dataset.unit; $$('.seg button').forEach((x) => x.classList.toggle('on', x === b)); render(); }));
     $$('.seg button').forEach((x) => x.classList.toggle('on', x.dataset.unit === S.unit));
+    const isDark = () => { const r = document.documentElement; return r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; };
+    const syncTheme = () => { const b = $('#themeBtn'), t = isDark() ? 'Switch to light mode' : 'Switch to dark mode'; b.title = t; b.setAttribute('aria-label', t); };
+    syncTheme();
+    try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { syncTheme(); render(); }); } catch (err) { /* ignore */ }
     $('#themeBtn').addEventListener('click', () => {
-      const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-      root.dataset.theme = dark ? 'light' : 'dark';
+      const root = document.documentElement;
+      root.dataset.theme = isDark() ? 'light' : 'dark';
       try { localStorage.setItem('theme', root.dataset.theme); } catch (err) { /* ignore */ }
-      render();
+      syncTheme(); render();
     });
-    $('#datasetsBtn').addEventListener('click', () => { S.tab = 'datasets'; render(); });
+    $('#datasetsBtn').addEventListener('click', () => { if (S.tab === 'datasets') { leaveDatasets(); render(); } else openDatasets(); });
     $('#content').addEventListener('click', (e) => {
       const b = e.target.closest('button.copy'); if (!b) return;
       const txt = b.dataset.tex.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');

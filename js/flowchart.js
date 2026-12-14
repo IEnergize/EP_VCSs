@@ -12,6 +12,7 @@
   const SIDE_DIR = { R: 0, B: 1, L: 2, T: 3 };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+  const sub = (t) => esc(t).replace(/_([A-Za-z0-9,]+)/g, '<tspan dy="3" font-size="9">$1</tspan><tspan dy="-3">\u200b</tspan>');
   function wrapLabel(label, max) {
     const lines = [''];
     for (const w of label.split(' ')) {
@@ -189,9 +190,10 @@
       else if (n.key) val = 'n/a';
       const tt = esc((n.full || n.label) + (val ? ' = ' + val : '') + (flagged ? ' (outside the curve fitting range: input clamped)' : ''));
       s += `<g class="n" data-id="${n.id}" tabindex="0"><title>${tt}</title><rect x="${n.x}" y="${n.y}" width="${NW}" height="${NH}" rx="9" fill="var(--${cls})" stroke="${stroke}" stroke-width="${flagged ? 2.4 : 1.4}"${n.t === 'par' ? ' stroke-dasharray="4 3"' : ''}/>`;
-      lines.forEach((ln, i) => { s += `<text x="${n.x + 10}" y="${n.y + 18 + i * 13}" font-size="12" style="fill:var(--text-2)">${esc(ln)}</text>`; });
+      lines.forEach((ln, i) => { s += `<text x="${n.x + 10}" y="${n.y + 18 + i * 13}" font-size="12" style="fill:var(--text-2)">${sub(ln)}</text>`; });
       s += `<text x="${n.x + 10}" y="${n.y + NH - 9}" font-size="${n.t === 'out' ? 16 : 14.5}" font-weight="600">${esc(val)}</text>`;
-      if (flagged) s += `<text x="${n.x + NW - 8}" y="${n.y + NH - 9}" font-size="11" text-anchor="end" style="fill:var(--warn)">out of range</text>`;
+      if (n.sym) s += `<text x="${n.x + NW - 10}" y="${n.y + NH - 9}" font-size="12.5" text-anchor="end" style="fill:var(--text-2)">${sub(n.sym)}</text>`;
+      if (flagged) s += `<text x="${n.x + NW - 10}" y="${n.y + NH - (n.sym ? 25 : 9)}" font-size="11" text-anchor="end" style="fill:var(--warn)">out of range</text>`;
       s += '</g>';
     }
     return s + '</svg>';

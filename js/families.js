@@ -37,6 +37,66 @@
   }
   const E = (title, tex, note, texNum) => ({ kind: 'eq', title, general: tex, numeric: texNum || null, note: note || '' });
 
+
+  /* ---- shared equation builders, so every family uses one symbol set (see symbols()) ---- */
+
+  const num5 = (x) => String(+(+x).toPrecision(5));
+  const rangeTxt = (l) => (l && l[0] !== null && l[1] !== null ? num5(l[0]) + ' \u2026 ' + num5(l[1]) : 'none');
+  const chillerSymbols = (m, reform) => [
+    ['Q_{ref},\\ COP_{ref}', 'Reference capacity and COP of the chiller (catalogue values)'],
+    ['T_{chw,s}', 'Leaving chilled-water temperature setpoint'], ['T_{chw,l},\\ T_{chw,e}', 'Leaving and entering (return) chilled-water temperature'],
+    [reform ? 'T_{cond,e},\\ T_{cond,l}' : 'T_{cond,e}', reform ? 'Entering and leaving condenser-water temperature (T_cond,l is calculated)' : (/air/i.test(m.rated.condenserType) ? 'Entering condenser air temperature (outdoor dry-bulb)' : 'Entering condenser-water temperature')],
+    ['Q_{avail}', 'Capacity available at the current temperatures'], ['Q_{evap}', 'Cooling load = cooling delivered to the chilled-water loop'],
+    ['PLR', 'Part-load ratio = Q_evap / Q_avail'], ['CR', 'Cycling ratio (1 = running continuously)'],
+    ['P_0', 'Unloaded power: electric power at full part-load curve value (EIRFPLR = 1, CR = 1)'], ['P', 'Electric power'], ['COP', 'Coefficient of performance = Q_evap / P'], ['Q_{cond}', 'Heat rejected at the condenser'],
+  ];
+  const dxSymbols = (m) => {
+    const heat = m.family === 'dxHeat';
+    return [
+      ['Q_{rated},\\ COP_{rated}', 'Rated (gross) capacity and COP of the coil'], ...((!heat || m.curves.capft.vars.length === 2) ? [[heat ? 'T_{db,i}' : 'T_{wb,i}', heat ? 'Entering (indoor) air dry-bulb temperature' : 'Entering (indoor) air wet-bulb temperature']] : []),
+      ['T_{o,db}', 'Outdoor air dry-bulb temperature'], ['\\mathit{ff}', 'Air flow fraction = actual / rated air flow'], ['\\dot V_{a},\\ \\dot V_{a,rated}', 'Actual and rated air flow through the coil'],
+      ['Q_{full}', 'Full-load (gross) capacity at the current conditions'], ['EIR', 'Energy input ratio = electric power / capacity at full load'], ['P_{full}', 'Full-load electric power = Q_full x EIR'], ['COP_{full}', 'Full-load COP = Q_full / P_full = 1 / EIR'],
+      ['PLR', 'Part-load ratio = Q / Q_full'], ['PLF,\\ RTF', 'Part-load fraction (curve) and run-time fraction = PLR / PLF'],
+      ['Q', heat ? 'Heating delivered = Q_full x PLR' : 'Cooling delivered = Q_full x PLR'], ['P', 'Electric power = P_full x RTF'], ['COP', 'COP = Q / P'],
+    ];
+  };
+  function dxEquations(m) {
+    const heat = m.family === 'dxHeat', r = m.rated, two = m.curves.capft.vars.length === 2;
+    const sx = heat ? (two ? { x: 'T_{db,i}', y: 'T_{o,db}' } : { x: 'T_{o,db}' }) : { x: 'T_{wb,i}', y: 'T_{o,db}' };
+    const sig = heat ? (two ? 'T_{db,i},T_{o,db}' : 'T_{o,db}') : 'T_{wb,i},T_{o,db}';
+    const q = r.capacity ? kw(r.capacity) + ' kW' : 'user-supplied';
+    const out = [];
+    out.push(E(heat ? 'Full-load (gross) heating capacity' : 'Full-load (gross) cooling capacity', 'Q_{full} = Q_{rated}\\,\\cdot\\,CAPFT(' + sig + ')\\,\\cdot\\,CAPFFF(\\mathit{ff})',
+      'Q_rated = ' + q + '. "Gross" means the indoor fan heat is not included. ' + (heat ? 'T_db,i = entering (indoor) air dry-bulb, T_o,db = outdoor dry-bulb.' : 'T_wb,i = entering air wet-bulb, T_o,db = condenser entering (outdoor) dry-bulb.')));
+    out.push(curveBlock(m, 'capft', 'Capacity function of temperature (CAPFT)', sx, 'CAPFT'));
+    {
+      const cf = m.curves.capfff, ce = m.curves.eirfff, Vr = r.airflow;
+      const vr = (l) => (Vr && l && l[0] !== null ? '  (V_a = ' + (l[0] * Vr * 1000).toFixed(0) + ' \u2026 ' + (l[1] * Vr * 1000).toFixed(0) + ' L/s)' : '');
+      out.push(Object.assign(E('Air flow fraction (ff)', '\\mathit{ff} = \\dfrac{\\dot V_{a}}{\\dot V_{a,rated}}',
+        'ff is the actual air flow through the coil divided by its rated air flow (sensor 3). It is the input of CAPFFF and EIRFFF. In EnergyPlus the ratio is of mass flow rates; at constant air density it equals the volumetric ratio.',
+        Vr ? '\\mathit{ff} = \\dfrac{\\dot V_{a}}{' + num5(Vr * 1000) + '\\ \\text{L/s}}' : null), {
+        rows: [
+          ['Rated air flow V_a,rated', Vr ? (Vr * 1000).toFixed(0) + ' L/s  (' + num5(Vr) + ' m\u00B3/s, ' + (Vr * 2118.88).toFixed(0) + ' cfm)' : 'not given in this dataset: use the rated air flow of the equipment'],
+          ['Valid ff range, CAPFFF input', rangeTxt(cf && cf.limits.x) + vr(cf && cf.limits.x)],
+          ['Valid ff range, EIRFFF input', rangeTxt(ce && ce.limits.x) + vr(ce && ce.limits.x)],
+          ['CAPFFF output range (clamped to)', rangeTxt(cf && cf.outLimits)],
+          ['EIRFFF output range (clamped to)', rangeTxt(ce && ce.outLimits)],
+        ],
+      }));
+    }
+    out.push(curveBlock(m, 'capfff', 'Capacity function of air flow fraction (CAPFFF)', { x: '\\mathit{ff}' }, 'CAPFFF'));
+    out.push(E('Energy input ratio', 'EIR = \\dfrac{EIRFT(' + sig + ')\\,\\cdot\\,EIRFFF(\\mathit{ff})}{COP_{rated}}', 'COP_rated = ' + (r.cop || 'user-supplied') + ' (gross; excludes the indoor supply fan).'));
+    out.push(curveBlock(m, 'eirft', 'EIR function of temperature (EIRFT)', sx, 'EIRFT'));
+    out.push(curveBlock(m, 'eirfff', 'EIR function of air flow fraction (EIRFFF)', { x: '\\mathit{ff}' }, 'EIRFFF'));
+    out.push(E('Full-load electric power', 'P_{full} = Q_{full}\\,\\cdot\\,EIR,\\qquad COP_{full} = \\dfrac{Q_{full}}{P_{full}} = \\dfrac{1}{EIR}', 'Electric power while the compressor runs continuously.'));
+    out.push(E('Part-load ratio (PLR)', 'PLR = \\dfrac{Q}{Q_{full}}', 'Q is the ' + (heat ? 'heating' : 'cooling') + ' actually delivered to the air (the load) and Q_full the full-load capacity above, so 0 \u2264 PLR \u2264 1. PLR is an input of the model. Get it from sensors as Q = \u1E41_air (' + (heat ? 'c_p (T_sup \u2212 T_ret)' : 'h_ret \u2212 h_sup') + ') divided by Q_full, or from the compressor run-time fraction.'));
+    out.push(curveBlock(m, 'plf', 'Part-load fraction (PLF)', { x: 'PLR' }, 'PLF'));
+    out.push(E('Run-time fraction (RTF)', 'RTF = \\min\\!\\left(\\dfrac{PLR}{\\max(PLF,\\,0.7)},\\,1\\right)', 'PLF is floored at 0.7 as in EnergyPlus.'));
+    out.push(E('Electric power', 'P = P_{full}\\,\\cdot\\,RTF', heat ? 'NOT included: defrost energy and the frost capacity penalty (the defrost curve is blank in the datasets), crankcase heater, supply fan and supplemental heat. Below roughly 5 \u00B0C outdoor air real units use more energy than shown.' : 'Covers the compressor(s) and outdoor fan. NOT included: indoor supply fan, crankcase heater, and the sensible / latent split.'));
+    out.push(E('Delivered capacity and COP', 'Q = Q_{full}\\,\\cdot\\,PLR,\\qquad COP = \\dfrac{Q}{P}' + (heat ? ',\\qquad Q_{out} = Q - P' : ',\\qquad Q_{cond} = Q + P'), heat ? 'Q_out = heat taken from the outdoor air.' : 'Q_cond = heat rejected to the outdoor air.'));
+    return out.filter(Boolean);
+  }
+
   /* ================= 1. Chiller:Electric:EIR ================= */
   const chillerEIR = {
     id: 'chillerEIR', title: 'Electric EIR chiller (condenser entering temperature)', unitKind: 'chiller',
@@ -48,10 +108,10 @@
       const dT = r.chwFlow ? r.capacity / (RHO * CP * r.chwFlow) : 5.5;
       return [
         M('Tchw_s', 'T_{chw,s}', 'Leaving chilled-water temperature (setpoint)', 'temp', lim(cap, 'x'), r.chwLeaveT, 'measured', 'Supply-water temperature sensor / controller setpoint', 'CAPFT, EIRFT'),
-        M('Tcond', 'T_{cond,e}', air ? 'Entering condenser air temperature (outdoor dry-bulb)' : 'Entering condenser water temperature', 'temp', lim(cap, 'y'), r.condT, 'measured', air ? 'Outdoor dry-bulb temperature sensor' : 'Condenser-water supply temperature sensor (tower basin)', 'CAPFT, EIRFT'),
-        M('plrIn', 'Q_{evap}/Q_{ref}', 'Load as fraction of reference capacity (Q_evap / Q_ref)', 'ratio', [0, r.maxPLR || 1.15], 0.75, 'derived', 'Cooling load; equals Q_evap / Q_ref (otherwise use the two sensors below). Held constant when temperatures change', 'PLR'),
+        M('Tcond', 'T_{cond,e}', air ? 'Outdoor air dry-bulb temperature' : 'Entering condenser-water temperature', 'temp', lim(cap, 'y'), r.condT, 'measured', air ? 'Outdoor dry-bulb temperature sensor' : 'Condenser-water supply temperature sensor (tower basin)', 'CAPFT, EIRFT'),
+        M('plrIn', 'Q_{evap}/Q_{ref}', 'Load as fraction of reference capacity', 'ratio', [0, r.maxPLR || 1.15], 0.75, 'derived', 'Cooling load; equals Q_evap / Q_ref (otherwise use the two sensors below). Held constant when temperatures change', 'PLR'),
         M('Tchw_in', 'T_{chw,e}', 'Entering (return) chilled-water temperature', 'temp', [r.chwLeaveT, r.chwLeaveT + 12], r.chwLeaveT + dT * 0.75, 'measured', 'Return-water temperature sensor (used when load is computed from sensors)', 'Q_evap'),
-        M('Vchw', '\\dot V_{chw}', 'Chilled-water volumetric flow', 'flow', [0, (r.chwFlow || 0.01) * 1.3], r.chwFlow || 0.01, 'measured', 'Chilled-water flow meter (used when load is computed from sensors)', 'Q_evap'),
+        M('Vchw', '\\dot V_{chw}', 'Chilled-water flow', 'flow', [0, (r.chwFlow || 0.01) * 1.3], r.chwFlow || 0.01, 'measured', 'Chilled-water flow meter (used when load is computed from sensors)', 'Q_evap'),
       ].map((x) => Object.assign(x, { Qref: d.Qref }));
     },
     defaults(m) { const o = {}; this.measurements(m).forEach((x) => { o[x.key] = x.def; }); o.loadMode = 'plr'; Object.assign(o, ratedDefaults(m, 1e5, 3)); return o; },
@@ -81,19 +141,23 @@
       v.flags = { capft: a.outOfRange.length || a.outClamped, eirft: e.outOfRange.length || e.outClamped, eirfplr: pl.outOfRange.length || pl.outClamped };
       return v;
     },
-    outputs: [['P', 'Electric power', 'W'], ['Q', 'Cooling delivered', 'W'], ['COP', 'COP', 'cop'], ['Qavail', 'Available capacity', 'W'], ['plr', 'PLR (after unloading limit)', 'r'], ['Qcond', 'Condenser heat rejection', 'W']],
+    outputs: [['P', 'Electric power', 'W', 'P'], ['Q', 'Cooling delivered', 'W', 'Q_{evap}'], ['COP', 'COP', 'cop', 'COP'], ['Qavail', 'Available capacity', 'W', 'Q_{avail}'], ['plr', 'Part-load ratio (after unloading limit)', 'r', 'PLR'], ['Qcond', 'Condenser heat', 'W', 'Q_{cond}']],
+    symbols(m) { return chillerSymbols(m, false); },
     equations(m) {
       const r = m.rated, air = /air/i.test(r.condenserType);
       const sx = { x: 'T_{chw,s}', y: 'T_{cond,e}' };
       const out = [];
-      out.push(E('Available capacity', 'Q_{avail} = Q_{ref}\\,\\cdot\\,CAPFT(T_{chw,s},\\,T_{cond,e})', 'Q_ref = ' + kw(r.capacity) + ' kW. T_chw,s is the chilled-water setpoint; T_cond,e is entering condenser ' + (air ? 'air (outdoor dry-bulb)' : 'water') + ' temperature.', 'Q_{avail} = ' + kw(r.capacity) + '\\,\\text{kW}\\cdot CAPFT(T_{chw,s},\\,T_{cond,e})'));
+      out.push(E('Available capacity', 'Q_{avail} = Q_{ref}\\,\\cdot\\,CAPFT(T_{chw,s},\\,T_{cond,e})', 'Q_ref = ' + kw(r.capacity) + ' kW. T_chw,s is the chilled-water setpoint; T_cond,e is the entering condenser ' + (air ? 'air (outdoor dry-bulb)' : 'water') + ' temperature.', 'Q_{avail} = ' + kw(r.capacity) + '\\,\\text{kW}\\cdot CAPFT(T_{chw,s},\\,T_{cond,e})'));
       out.push(curveBlock(m, 'capft', 'Capacity function of temperature (CAPFT)', sx, 'CAPFT'));
       out.push(curveBlock(m, 'eirft', 'EIR function of temperature (EIRFT)', sx, 'EIRFT'));
       out.push(curveBlock(m, 'eirfplr', 'EIR function of part-load ratio (EIRFPLR)', { x: 'PLR' }, 'EIRFPLR'));
-      out.push(E('Part-load ratio, cycling and unloading', 'PLR_0=\\min\\!\\left(\\tfrac{Q_{evap}}{Q_{avail}},PLR_{max}\\right),\\quad CR=\\min\\!\\left(\\tfrac{PLR_0}{PLR_{min}},1\\right),\\quad PLR=\\max(PLR_0,PLR_{unload})', 'PLR_min = ' + r.minPLR + ', PLR_max = ' + r.maxPLR + ', min. unloading ratio = ' + r.minUnloading + '. Below PLR_min the chiller cycles on/off (CR<1); between PLR_min and the unloading ratio it is "false loaded" (Q_false = Q_avail*PLR*CR - Q_evap).'));
-      out.push(E('Electric power', 'P_{comp} = \\dfrac{Q_{avail}}{COP_{ref}}\\,\\cdot\\,EIRFT\\,\\cdot\\,EIRFPLR(PLR)\\,\\cdot\\,CR', 'COP_ref = ' + r.cop + '. P_comp is compressor (and motor) electric input.', 'P_{comp} = \\dfrac{Q_{avail}}{' + r.cop + '}\\,\\cdot\\,EIRFT\\,\\cdot\\,EIRFPLR(PLR)\\,\\cdot\\,CR'));
+      out.push(E('Cooling load', 'Q_{evap} = \\rho\\,c_p\\,\\dot V_{chw}\\,(T_{chw,e} - T_{chw,l})', 'Measured on the chilled-water loop (sensors 1 to 3), or specified directly as a fraction of Q_ref. It is also the cooling delivered by the chiller. The chiller cannot deliver more than Q_avail x PLR_max.'));
+      out.push(E('Part-load ratio (PLR)', 'PLR_0 = \\min\\!\\left(\\dfrac{Q_{evap}}{Q_{avail}},\\,PLR_{max}\\right),\\qquad PLR = \\max\\!\\left(PLR_0,\\,PLR_{unload}\\right)', 'PLR is the cooling load divided by the capacity available at the current temperatures. PLR_max = ' + r.maxPLR + ' and the minimum unloading ratio PLR_unload = ' + r.minUnloading + '. Below PLR_unload the chiller is "false loaded" (it produces more cooling than needed).'));
+      out.push(E('Cycling ratio (CR)', 'CR = \\min\\!\\left(\\dfrac{PLR_0}{PLR_{min}},\\,1\\right),\\qquad Q_{false} = Q_{avail}\\,PLR\\,CR - Q_{evap}', 'PLR_min = ' + r.minPLR + '. Below PLR_min the chiller cycles on and off (CR < 1). Q_false is the false-load cooling.'));
+      out.push(E('Unloaded power', 'P_0 = \\dfrac{Q_{avail}}{COP_{ref}}\\,\\cdot\\,EIRFT(T_{chw,s},\\,T_{cond,e})', 'COP_ref = ' + r.cop + '. P_0 is the power at the current temperatures before the part-load effect is applied.', 'P_0 = \\dfrac{Q_{avail}}{' + r.cop + '}\\,\\cdot\\,EIRFT(T_{chw,s},\\,T_{cond,e})'));
+      out.push(E('Electric power', 'P_{comp} = P_0\\,\\cdot\\,EIRFPLR(PLR)\\,\\cdot\\,CR', 'Compressor (and motor) electric input.'));
       if (air) out.push(E('Condenser fan (air-cooled)', 'P_{fan} = Q_{ref}\\,\\cdot\\,r_{fan}\\,\\cdot\\,CR', 'Condenser Fan Power Ratio r_fan is ' + (r.fanPowerRatio ? r.fanPowerRatio + ' W/W' : 'blank in this dataset, so fan power is NOT included (it is assumed inside the EIR curves or ignored)') + '.'));
-      out.push(E('Outputs', 'P = P_{comp}' + (air ? ' + P_{fan}' : '') + ',\\qquad COP = \\dfrac{Q_{evap}}{P},\\qquad Q_{cond} = f_{rej}\\,P_{comp} + Q_{evap} + Q_{false}', 'f_rej (fraction of compressor power rejected to the condenser) = ' + r.fracRejected + '. Q_evap = rho*cp*V*(T_chw,e - T_chw,s) from sensors, or (load fraction) x Q_ref.'));
+      out.push(E('Outputs', 'P = P_{comp}' + (air ? ' + P_{fan}' : '') + ',\\qquad COP = \\dfrac{Q_{evap}}{P},\\qquad Q_{cond} = f_{rej}\\,P_{comp} + Q_{evap} + Q_{false}', 'f_rej (fraction of compressor power rejected to the condenser) = ' + r.fracRejected + '.'));
       return out.filter(Boolean);
     },
     flow(m) {
@@ -108,17 +172,17 @@
           N('Vchw', 'in', 0, 3.6, 'Chilled-water flow', 'Vchw', 'Ls'),
           N('capft', 'curve', 1, 0, 'CAPFT(Tchw, Tcond)', 'capft', 'r', { curve: 'capft' }),
           N('eirft', 'curve', 1, 1, 'EIRFT(Tchw, Tcond)', 'eirft', 'r', { curve: 'eirft' }),
-          N('Qevap', 'calc', 1, 3.1, 'Cooling load Q evap', 'Qevap', 'W', { full: 'Cooling load: load fraction x Qref, or rho*cp*V*(Tin - Tsetpoint) from sensors; limited to the maximum PLR' }),
-          N('Qavail', 'calc', 2, 0, 'Available capacity = Qref x CAPFT', 'Qavail', 'W'),
-          N('par', 'par', 2, 1.5, 'Rated Qref, COPref', null, null, { text: (m2) => kw(m2.rated.capacity) + ' kW, COP ' + m2.rated.cop }),
-          N('P0', 'calc', 3, 0.8, 'Unloaded power = Qavail / COPref x EIRFT', 'P0', 'W'),
-          N('plr', 'calc', 3, 2.6, 'PLR = Qevap / Qavail', 'plr', 'r', { full: 'Part-load ratio (limited to [minimum unloading ratio, max PLR])' }),
+          N('Qevap', 'calc', 1, 3.1, 'Cooling load Q_evap', 'Qevap', 'W', { full: 'Cooling load: load fraction x Qref, or rho*cp*V*(Tin - Tsetpoint) from sensors; limited to the maximum PLR' }),
+          N('Qavail', 'calc', 2, 0, 'Q_avail = Q_ref x CAPFT', 'Qavail', 'W'),
+          N('par', 'par', 2, 1.5, 'Rated Q_ref, COP_ref', null, null, { text: (m2) => kw(m2.rated.capacity) + ' kW, COP ' + m2.rated.cop }),
+          N('P0', 'calc', 3, 0.8, 'P_0 = Q_avail / COP_ref x EIRFT', 'P0', 'W'),
+          N('plr', 'calc', 3, 2.6, 'PLR = Q_evap / Q_avail', 'plr', 'r', { full: 'Part-load ratio (limited to [minimum unloading ratio, max PLR])' }),
           N('eirfplr', 'curve', 4, 2.0, 'EIRFPLR(PLR)', 'eirfplr', 'r', { curve: 'eirfplr' }),
           N('cr', 'calc', 4, 3.4, 'Cycling ratio CR', 'cr', 'r', { full: 'Cycling ratio = min(PLR / minimum PLR, 1)' }),
-          N('P', 'out', 5, 1.1, 'Electric power = P0 x EIRFPLR x CR', 'P', 'W'),
-          N('Q', 'out', 5, 2.4, 'Cooling delivered', 'Q', 'W'),
-          N('Qcond', 'out', 5, 3.7, 'Condenser heat rejection', 'Qcond', 'W'),
-          N('COP', 'out', 6, 1.7, 'COP = Q / P', 'COP', 'cop'),
+          N('P', 'out', 5, 1.1, 'Electric power P = P_0 x EIRFPLR x CR', 'P', 'W'),
+          N('Q', 'out', 5, 2.4, 'Cooling delivered (= Q_evap)', 'Q', 'W'),
+          N('Qcond', 'out', 5, 3.7, 'Condenser heat Q_cond', 'Qcond', 'W'),
+          N('COP', 'out', 6, 1.7, 'COP = Q_evap / P', 'COP', 'cop'),
         ],
         edges: [['Tchw_s', 'capft'], ['Tcond', 'capft'], ['Tchw_s', 'eirft'], ['Tcond', 'eirft'], ['Tchw_s', 'Qevap'], ['Tin', 'Qevap'], ['Vchw', 'Qevap'],
           ['capft', 'Qavail'], ['par', 'Qavail'], ['Qavail', 'P0'], ['par', 'P0'], ['eirft', 'P0'], ['Qavail', 'plr'], ['Qevap', 'plr'], ['plr', 'eirfplr'], ['plr', 'cr'],
@@ -136,11 +200,11 @@
       const dT = r.chwFlow ? r.capacity / (RHO * CP * r.chwFlow) : 5.5;
       return [
         M('Tchw_s', 'T_{chw,l}', 'Leaving chilled-water temperature (setpoint)', 'temp', lim(cap, 'x'), r.chwLeaveT, 'measured', 'Supply-water temperature sensor / controller setpoint', 'CAPFT, EIRFT'),
-        M('Tcond', 'T_{cond,e}', 'Entering condenser water temperature', 'temp', [lim(cap, 'y')[0] - dTc, lim(cap, 'y')[1] - dTc], Math.max(lim(cap, 'y')[0] - dTc, r.condT - dTc), 'measured', 'Condenser-water supply temperature sensor. The model iterates to find T_cond,l.', 'T_cond,l'),
-        M('Vcond', '\\dot V_{cond}', 'Condenser-water volumetric flow', 'flow', [0.3 * (r.condFlow || 0.02), 1.3 * (r.condFlow || 0.02)], r.condFlow || 0.02, 'measured', 'Condenser-water flow meter', 'T_cond,l'),
-        M('plrIn', 'Q_{evap}/Q_{ref}', 'Load as fraction of reference capacity (Q_evap / Q_ref)', 'ratio', [0, r.maxPLR || 1.08], 0.75, 'derived', 'Cooling load; equals Q_evap / Q_ref (otherwise use the two sensors below). Held constant when temperatures change', 'PLR'),
+        M('Tcond', 'T_{cond,e}', 'Entering condenser-water temperature', 'temp', [lim(cap, 'y')[0] - dTc, lim(cap, 'y')[1] - dTc], Math.max(lim(cap, 'y')[0] - dTc, r.condT - dTc), 'measured', 'Condenser-water supply temperature sensor. The model iterates to find T_cond,l.', 'T_cond,l'),
+        M('Vcond', '\\dot V_{cond}', 'Condenser-water flow', 'flow', [0.3 * (r.condFlow || 0.02), 1.3 * (r.condFlow || 0.02)], r.condFlow || 0.02, 'measured', 'Condenser-water flow meter', 'T_cond,l'),
+        M('plrIn', 'Q_{evap}/Q_{ref}', 'Load as fraction of reference capacity', 'ratio', [0, r.maxPLR || 1.08], 0.75, 'derived', 'Cooling load; equals Q_evap / Q_ref (otherwise use the two sensors below). Held constant when temperatures change', 'PLR'),
         M('Tchw_in', 'T_{chw,e}', 'Entering (return) chilled-water temperature', 'temp', [r.chwLeaveT, r.chwLeaveT + 12], r.chwLeaveT + dT * 0.75, 'measured', 'Return-water temperature sensor (used when load is computed from sensors)', 'Q_evap'),
-        M('Vchw', '\\dot V_{chw}', 'Chilled-water volumetric flow', 'flow', [0, (r.chwFlow || 0.01) * 1.3], r.chwFlow || 0.01, 'measured', 'Chilled-water flow meter (used when load is computed from sensors)', 'Q_evap'),
+        M('Vchw', '\\dot V_{chw}', 'Chilled-water flow', 'flow', [0, (r.chwFlow || 0.01) * 1.3], r.chwFlow || 0.01, 'measured', 'Chilled-water flow meter (used when load is computed from sensors)', 'Q_evap'),
       ];
     },
     compute(m, op) {
@@ -172,19 +236,23 @@
       v.Pcomp = v.P; v.Pfan = 0; v.Q = v.Qevap; v.COP = v.P > 0 ? v.Q / v.P : null;
       return v;
     },
-    outputs: chillerEIR.outputs.concat([['Tcl', 'Leaving condenser water temperature', 'T']]),
+    outputs: chillerEIR.outputs.concat([['Tcl', 'Leaving condenser-water temperature', 'T', 'T_{cond,l}']]),
+    symbols(m) { return chillerSymbols(m, true); },
     equations(m) {
       const r = m.rated;
       const sx = { x: 'T_{chw,l}', y: 'T_{cond,l}' };
       const out = [];
-      out.push(E('Available capacity', 'Q_{avail} = Q_{ref}\\,\\cdot\\,CAPFT(T_{chw,l},\\,T_{cond,l})', 'Q_ref = ' + kw(r.capacity) + ' kW. Unlike the standard EIR chiller, curves use the LEAVING condenser water temperature T_cond,l.', 'Q_{avail} = ' + kw(r.capacity) + '\\,\\text{kW}\\cdot CAPFT(T_{chw,l},\\,T_{cond,l})'));
+      out.push(E('Available capacity', 'Q_{avail} = Q_{ref}\\,\\cdot\\,CAPFT(T_{chw,l},\\,T_{cond,l})', 'Q_ref = ' + kw(r.capacity) + ' kW. Unlike the standard EIR chiller, the curves use the LEAVING condenser-water temperature T_cond,l. Here T_chw,l is the leaving chilled-water temperature (setpoint).', 'Q_{avail} = ' + kw(r.capacity) + '\\,\\text{kW}\\cdot CAPFT(T_{chw,l},\\,T_{cond,l})'));
       out.push(curveBlock(m, 'capft', 'Capacity function of temperature (CAPFT)', sx, 'CAPFT'));
       out.push(curveBlock(m, 'eirft', 'EIR function of temperature (EIRFT)', sx, 'EIRFT'));
       out.push(curveBlock(m, 'eirfplr', 'EIR function of leaving condenser temperature and PLR (EIRFPLR)', { x: 'T_{cond,l}', y: 'PLR' }, 'EIRFPLR'));
-      out.push(E('Part-load ratio, cycling and unloading', 'PLR_0=\\min\\!\\left(\\tfrac{Q_{evap}}{Q_{avail}},PLR_{max}\\right),\\quad CR=\\min\\!\\left(\\tfrac{PLR_0}{PLR_{min}},1\\right),\\quad PLR=\\max(PLR_0,PLR_{unload})', 'PLR_min = ' + r.minPLR + ', PLR_max = ' + r.maxPLR + ', min. unloading ratio = ' + r.minUnloading + '.'));
-      out.push(E('Electric power', 'P = \\dfrac{Q_{avail}}{COP_{ref}}\\,\\cdot\\,EIRFT\\,\\cdot\\,EIRFPLR(T_{cond,l},PLR)\\,\\cdot\\,CR', 'COP_ref = ' + r.cop + '.', 'P = \\dfrac{Q_{avail}}{' + r.cop + '}\\,\\cdot\\,EIRFT\\,\\cdot\\,EIRFPLR(T_{cond,l},PLR)\\,\\cdot\\,CR'));
-      out.push(E('Leaving condenser temperature (iterated)', 'Q_{cond} = f_{rej}P + Q_{evap} + Q_{false},\\qquad T_{cond,l} = T_{cond,e} + \\dfrac{Q_{cond}}{\\dot m_{cond}\\,c_p}', 'T_cond,l depends on P, and P depends on T_cond,l: the model iterates (fixed-point) until the change is < 0.0001 C. f_rej = ' + r.fracRejected + '.'));
-      out.push(E('Output', 'COP = \\dfrac{Q_{evap}}{P}', ''));
+      out.push(E('Cooling load', 'Q_{evap} = \\rho\\,c_p\\,\\dot V_{chw}\\,(T_{chw,e} - T_{chw,l})', 'Measured on the chilled-water loop (sensors 1 to 3), or specified directly as a fraction of Q_ref. It is also the cooling delivered by the chiller.'));
+      out.push(E('Part-load ratio (PLR)', 'PLR_0 = \\min\\!\\left(\\dfrac{Q_{evap}}{Q_{avail}},\\,PLR_{max}\\right),\\qquad PLR = \\max\\!\\left(PLR_0,\\,PLR_{unload}\\right)', 'PLR is the cooling load divided by the capacity available at the current temperatures. PLR_max = ' + r.maxPLR + ', minimum unloading ratio PLR_unload = ' + r.minUnloading + '.'));
+      out.push(E('Cycling ratio (CR)', 'CR = \\min\\!\\left(\\dfrac{PLR_0}{PLR_{min}},\\,1\\right),\\qquad Q_{false} = Q_{avail}\\,PLR\\,CR - Q_{evap}', 'PLR_min = ' + r.minPLR + '.'));
+      out.push(E('Unloaded power', 'P_0 = \\dfrac{Q_{avail}}{COP_{ref}}\\,\\cdot\\,EIRFT(T_{chw,l},\\,T_{cond,l})', 'COP_ref = ' + r.cop + '.', 'P_0 = \\dfrac{Q_{avail}}{' + r.cop + '}\\,\\cdot\\,EIRFT(T_{chw,l},\\,T_{cond,l})'));
+      out.push(E('Electric power', 'P = P_0\\,\\cdot\\,EIRFPLR(T_{cond,l},\\,PLR)\\,\\cdot\\,CR', 'Compressor (and motor) electric input.'));
+      out.push(E('Condenser heat and leaving condenser temperature (iterated)', 'Q_{cond} = f_{rej}\\,P + Q_{evap} + Q_{false},\\qquad T_{cond,l} = T_{cond,e} + \\dfrac{Q_{cond}}{\\dot m_{cond}\\,c_p}', 'T_cond,l depends on P, and P depends on T_cond,l, so the model iterates (fixed point) until the change is below 0.0001 \u00B0C. f_rej = ' + r.fracRejected + '.'));
+      out.push(E('COP', 'COP = \\dfrac{Q_{evap}}{P}', ''));
       return out.filter(Boolean);
     },
     flow(m) {
@@ -198,19 +266,19 @@
           N('Tin', 'in', 0, 3.5, 'Entering (return) chilled-water T', 'Tchw_in', 'T'),
           N('Vchw', 'in', 0, 4.5, 'Chilled-water flow', 'Vchw', 'Ls'),
           N('Tcl', 'calc', 1, 1.7, 'Leaving condenser water T (iterated)', 'Tcl', 'T', { full: 'Tcond,l = Tcond,e + Qcond / (mdot cp); solved iteratively because Qcond depends on the curves, which depend on Tcond,l' }),
-          N('Qevap', 'calc', 1, 4.0, 'Cooling load Q evap', 'Qevap', 'W', { full: 'Cooling load: load fraction x Qref, or rho*cp*V*(Tin - Tsetpoint) from sensors; limited to the maximum PLR' }),
+          N('Qevap', 'calc', 1, 4.0, 'Cooling load Q_evap', 'Qevap', 'W', { full: 'Cooling load: load fraction x Qref, or rho*cp*V*(Tin - Tsetpoint) from sensors; limited to the maximum PLR' }),
           N('capft', 'curve', 2, 0, 'CAPFT(Tchw, Tcond,l)', 'capft', 'r', { curve: 'capft' }),
           N('eirft', 'curve', 2, 1.2, 'EIRFT(Tchw, Tcond,l)', 'eirft', 'r', { curve: 'eirft' }),
-          N('Qavail', 'calc', 3, 0, 'Available capacity = Qref x CAPFT', 'Qavail', 'W'),
-          N('par', 'par', 3, 1.7, 'Rated Qref, COPref', null, null, { text: (m2) => kw(m2.rated.capacity) + ' kW, COP ' + m2.rated.cop }),
-          N('plr', 'calc', 3, 3.2, 'PLR = Qevap / Qavail', 'plr', 'r'),
+          N('Qavail', 'calc', 3, 0, 'Q_avail = Q_ref x CAPFT', 'Qavail', 'W'),
+          N('par', 'par', 3, 1.7, 'Rated Q_ref, COP_ref', null, null, { text: (m2) => kw(m2.rated.capacity) + ' kW, COP ' + m2.rated.cop }),
+          N('plr', 'calc', 3, 3.2, 'PLR = Q_evap / Q_avail', 'plr', 'r'),
           N('eirfplr', 'curve', 4, 2.2, 'EIRFPLR(Tcond,l, PLR)', 'eirfplr', 'r', { curve: 'eirfplr' }),
           N('cr', 'calc', 4, 3.6, 'Cycling ratio CR', 'cr', 'r'),
-          N('P0', 'calc', 4, 0.6, 'Unloaded power = Qavail / COPref x EIRFT', 'P0', 'W'),
-          N('P', 'out', 5, 1.2, 'Electric power = P0 x EIRFPLR x CR', 'P', 'W'),
-          N('Q', 'out', 5, 2.5, 'Cooling delivered', 'Q', 'W'),
-          N('Qcond', 'out', 5, 4.4, 'Condenser heat rejection', 'Qcond', 'W'),
-          N('COP', 'out', 6, 1.8, 'COP = Q / P', 'COP', 'cop'),
+          N('P0', 'calc', 4, 0.6, 'P_0 = Q_avail / COP_ref x EIRFT', 'P0', 'W'),
+          N('P', 'out', 5, 1.2, 'Electric power P = P_0 x EIRFPLR x CR', 'P', 'W'),
+          N('Q', 'out', 5, 2.5, 'Cooling delivered (= Q_evap)', 'Q', 'W'),
+          N('Qcond', 'out', 5, 4.4, 'Condenser heat Q_cond', 'Qcond', 'W'),
+          N('COP', 'out', 6, 1.8, 'COP = Q_evap / P', 'COP', 'cop'),
         ],
         edges: [['Tchw_s', 'capft'], ['Tcl', 'capft'], ['Tchw_s', 'eirft'], ['Tcl', 'eirft'], ['Tcond', 'Tcl'], ['Vcond', 'Tcl'], ['Qcond', 'Tcl', 'loop'],
           ['Tchw_s', 'Qevap'], ['Tin', 'Qevap'], ['Vchw', 'Qevap'], ['capft', 'Qavail'], ['par', 'Qavail'], ['Qavail', 'plr'], ['Qevap', 'plr'], ['plr', 'eirfplr'], ['Tcl', 'eirfplr'], ['plr', 'cr'],
@@ -229,10 +297,10 @@
       const r = m.rated;
       const ref = (/Reference point \(Cooling\)/.test(JSON.stringify(m.meta)) ? null : null);
       return [
-        M('Twb', 'T_{wb,i}', 'Entering (return/mixed) air wet-bulb temperature', 'temp', xr, Math.min(xr[1], Math.max(xr[0], 19.44)), 'measured', 'Return/mixed-air dry-bulb + RH sensor (wet-bulb derived psychrometrically)', 'CAPFT, EIRFT'),
-        M('Todb', 'T_{o,db}', 'Outdoor air dry-bulb temperature (condenser entering air)', 'temp', yr, Math.min(yr[1], Math.max(yr[0], 35)), 'measured', 'Outdoor dry-bulb temperature sensor', 'CAPFT, EIRFT'),
-        M('ff', 'ff', 'Air flow fraction (actual / rated air flow)', 'ratio', lim(ff, 'x'), 1, 'measured', 'Supply-fan airflow (airflow station, fan speed or design assumption = 1)', 'CAPFFF, EIRFFF'),
-        M('plr', 'PLR', 'Part-load ratio (load / full-load capacity)', 'ratio', [0, 1], 0.6, 'derived', 'Sensible cooling load (airflow x temperature drop) divided by steady-state capacity; or compressor run-time fraction', 'PLFFPLR'),
+        M('Twb', 'T_{wb,i}', 'Entering air wet-bulb temperature', 'temp', xr, Math.min(xr[1], Math.max(xr[0], 19.44)), 'measured', 'Return/mixed-air dry-bulb + RH sensor (wet-bulb derived psychrometrically)', 'CAPFT, EIRFT'),
+        M('Todb', 'T_{o,db}', 'Outdoor air dry-bulb temperature', 'temp', yr, Math.min(yr[1], Math.max(yr[0], 35)), 'measured', 'Outdoor dry-bulb temperature sensor', 'CAPFT, EIRFT'),
+        M('ff', '\\mathit{ff}', 'Air flow fraction', 'ratio', lim(ff, 'x'), 1, 'measured', 'Supply-fan airflow (airflow station, fan speed or design assumption = 1)', 'CAPFFF, EIRFFF'),
+        M('plr', 'PLR', 'Part-load ratio', 'ratio', [0, 1], 0.6, 'derived', 'Sensible cooling load (airflow x temperature drop) divided by steady-state capacity; or compressor run-time fraction', 'PLFFPLR'),
       ];
     },
     defaults(m) { const o = {}; this.measurements(m).forEach((x) => { o[x.key] = x.def; }); Object.assign(o, ratedDefaults(m, 10000, 3.5)); return o; },
@@ -258,23 +326,9 @@
       v.flags = { capft: a.outOfRange.length > 0, eirft: b.outOfRange.length > 0, capfff: c.outOfRange.length > 0, eirfff: d.outOfRange.length > 0, plf: pl.outOfRange.length > 0 };
       return v;
     },
-    outputs: [['P', 'Electric power', 'W'], ['Q', 'Cooling delivered (gross, total)', 'W'], ['COP', 'COP at this load (gross)', 'cop'], ['Qfull', 'Full-load capacity', 'W'], ['COPfull', 'Full-load COP', 'cop'], ['rtf', 'Run-time fraction', 'r']],
-    equations(m) {
-      const r = m.rated;
-      const sx = { x: 'T_{wb,i}', y: 'T_{o,db}' };
-      const out = [];
-      const q = r.capacity ? kw(r.capacity) + ' kW' : 'user-supplied';
-      out.push(E('Full-load (gross) capacity', 'Q = Q_{rated}\\,\\cdot\\,CAPFT(T_{wb,i},T_{o,db})\\,\\cdot\\,CAPFFF(ff)', 'Q_rated = ' + q + '. Gross: indoor fan heat not included. T_o,db = condenser entering (outdoor) dry-bulb.'));
-      out.push(curveBlock(m, 'capft', 'Capacity function of temperature (CAPFT)', sx, 'CAPFT'));
-      out.push(curveBlock(m, 'capfff', 'Capacity function of air flow fraction (CAPFFF)', { x: 'ff' }, 'CAPFFF'));
-      out.push(E('Energy input ratio', 'EIR = \\dfrac{1}{COP_{rated}}\\,\\cdot\\,EIRFT(T_{wb,i},T_{o,db})\\,\\cdot\\,EIRFFF(ff)', 'COP_rated = ' + (r.cop || 'user-supplied') + ' (gross; excludes the indoor supply fan).'));
-      out.push(curveBlock(m, 'eirft', 'EIR function of temperature (EIRFT)', sx, 'EIRFT'));
-      out.push(curveBlock(m, 'eirfff', 'EIR function of air flow fraction (EIRFFF)', { x: 'ff' }, 'EIRFFF'));
-      out.push(curveBlock(m, 'plf', 'Part-load fraction (PLF)', { x: 'PLR' }, 'PLF'));
-      out.push(E('Electric power', 'RTF=\\min\\!\\left(\\dfrac{PLR}{\\max(PLF,0.7)},1\\right),\\qquad P = Q\\,\\cdot\\,EIR\\,\\cdot\\,RTF', 'Power covers the compressor(s) and outdoor fan. It excludes the indoor supply fan, crankcase heater and (for heat pumps) defrost. PLF is floored at 0.7 as in EnergyPlus.'));
-      out.push(E('Outputs', 'Q_{delivered} = Q\\cdot PLR,\\qquad COP = \\dfrac{Q_{delivered}}{P},\\qquad Q_{cond}=Q_{delivered}+P', ''));
-      return out.filter(Boolean);
-    },
+    outputs: [['P', 'Electric power', 'W', 'P'], ['Q', 'Cooling delivered', 'W', 'Q'], ['COP', 'COP', 'cop', 'COP'], ['Qfull', 'Full-load capacity', 'W', 'Q_{full}'], ['COPfull', 'Full-load COP', 'cop', 'COP_{full}'], ['rtf', 'Run-time fraction', 'r', 'RTF']],
+    symbols(m) { return dxSymbols(m); },
+    equations(m) { return dxEquations(m); },
     flow(m) {
       const heat = m.family === 'dxHeat', two = m.curves.capft.vars.length === 2;
       const N = (id, t, c, r, label, key, u, extra) => Object.assign({ id, t, c, r, label, key, u }, extra || {});
@@ -283,21 +337,21 @@
       nodes.push(N('Todb', 'in', 0, 1, 'Outdoor air dry-bulb T', 'Todb', 'T'));
       if (!heat || two) nodes.push(N('Tin', 'in', 0, 0, heat ? 'Entering air dry-bulb T' : 'Entering air wet-bulb T', heat ? 'Tedb' : 'Twb', 'T'));
       nodes.push(
-        N('par', 'par', 0, 2.2, 'Rated capacity, COP', null, null, { text: (m2) => (m2.rated.capacity ? kw(m2.rated.capacity) + ' kW' : 'user') + ', ' + (m2.rated.cop ? 'COP ' + m2.rated.cop : 'COP user') }),
+        N('par', 'par', 0, 2.2, 'Rated Q_rated, COP_rated', null, null, { text: (m2) => (m2.rated.capacity ? kw(m2.rated.capacity) + ' kW' : 'user') + ', ' + (m2.rated.cop ? 'COP ' + m2.rated.cop : 'COP user') }),
         N('ff', 'in', 0, 3.4, 'Air flow fraction', 'ff', 'r'),
-        N('plrIn', 'in', 0, 4.6, 'Part-load ratio', 'plrIn', 'r'),
+        N('plrIn', 'in', 0, 4.6, 'Part-load ratio PLR = Q / Q_full', 'plrIn', 'r'),
         N('capft', 'curve', 1, 0, 'CAPFT' + (two ? '(' + (heat ? 'Tdb,i' : 'Twb,i') + ', Todb)' : '(Todb)'), 'capft', 'r', { curve: 'capft' }),
         N('eirft', 'curve', 1, 1, 'EIRFT' + (two ? '(' + (heat ? 'Tdb,i' : 'Twb,i') + ', Todb)' : '(Todb)'), 'eirft', 'r', { curve: 'eirft' }),
         N('capfff', 'curve', 1, 3, 'CAPFFF(flow fraction)', 'capfff', 'r', { curve: 'capfff' }),
         N('eirfff', 'curve', 1, 4, 'EIRFFF(flow fraction)', 'eirfff', 'r', { curve: 'eirfff' }),
         N('plf', 'curve', 1, 5.1, 'PLF(PLR), floor 0.7', 'plf', 'r', { curve: 'plf' }),
-        N('Qfull', 'calc', 2, 0.5, 'Capacity = Qrated x CAPFT x CAPFFF', 'Qfull', 'W'),
-        N('EIR', 'calc', 2, 2.1, 'EIR = EIRFT x EIRFFF / COPrated', 'EIR', 'r'),
-        N('rtf', 'calc', 2, 4.6, 'Run-time fraction = PLR / PLF', 'rtf', 'r'),
-        N('Pfull', 'calc', 3, 1.3, 'Full-load power = Q x EIR', 'Pfull', 'W'),
-        N('Q', 'out', 4, 0, heat ? 'Heating delivered = Q x PLR' : 'Cooling delivered = Q x PLR', 'Q', 'W'),
-        N('P', 'out', 4, 2.5, 'Electric power = Pfull x RTF', 'P', 'W'),
-        N('COP', 'out', 5, 1.2, 'COP = Q delivered / P', 'COP', 'cop'));
+        N('Qfull', 'calc', 2, 0.5, 'Q_full = Q_rated x CAPFT x CAPFFF', 'Qfull', 'W'),
+        N('EIR', 'calc', 2, 2.1, 'EIR = EIRFT x EIRFFF / COP_rated', 'EIR', 'r'),
+        N('rtf', 'calc', 2, 4.6, 'RTF = PLR / PLF', 'rtf', 'r'),
+        N('Pfull', 'calc', 3, 1.3, 'P_full = Q_full x EIR', 'Pfull', 'W'),
+        N('Q', 'out', 4, 0, heat ? 'Heating delivered Q = Q_full x PLR' : 'Cooling delivered Q = Q_full x PLR', 'Q', 'W'),
+        N('P', 'out', 4, 2.5, 'Electric power P = P_full x RTF', 'P', 'W'),
+        N('COP', 'out', 5, 1.2, 'COP = Q / P', 'COP', 'cop'));
       const tin = nodes.some((n) => n.id === 'Tin');
       if (tin) edges.push(['Tin', 'capft'], ['Tin', 'eirft']);
       edges.push(['Todb', 'capft'], ['Todb', 'eirft'], ['ff', 'capfff'], ['ff', 'eirfff'], ['plrIn', 'plf'], ['plrIn', 'rtf'], ['plf', 'rtf'],
@@ -315,10 +369,10 @@
       const two = cap.vars.length === 2;
       const xr = two ? lim(cap, 'x') : [15, 25], yr = lim(cap, two ? 'y' : 'x');
       const list = [];
-      if (two) list.push(M('Tedb', 'T_{db,i}', 'Entering (indoor return) air dry-bulb temperature', 'temp', xr, Math.min(xr[1], Math.max(xr[0], 21.11)), 'measured', 'Return/mixed-air temperature sensor', 'CAPFT, EIRFT'));
+      if (two) list.push(M('Tedb', 'T_{db,i}', 'Entering air dry-bulb temperature', 'temp', xr, Math.min(xr[1], Math.max(xr[0], 21.11)), 'measured', 'Return/mixed-air temperature sensor', 'CAPFT, EIRFT'));
       list.push(M('Todb', 'T_{o,db}', 'Outdoor air dry-bulb temperature', 'temp', yr, Math.min(yr[1], Math.max(yr[0], 8.33)), 'measured', 'Outdoor dry-bulb temperature sensor', 'CAPFT, EIRFT'));
-      list.push(M('ff', 'ff', 'Air flow fraction (actual / rated air flow)', 'ratio', lim(ff, 'x'), 1, 'measured', 'Supply-fan airflow (airflow station, fan speed or design assumption = 1)', 'CAPFFF, EIRFFF'));
-      list.push(M('plr', 'PLR', 'Part-load ratio (load / full-load capacity)', 'ratio', [0, 1], 0.6, 'derived', 'Sensible heating load divided by steady-state capacity; or compressor run-time fraction', 'PLFFPLR'));
+      list.push(M('ff', '\\mathit{ff}', 'Air flow fraction', 'ratio', lim(ff, 'x'), 1, 'measured', 'Supply-fan airflow (airflow station, fan speed or design assumption = 1)', 'CAPFFF, EIRFFF'));
+      list.push(M('plr', 'PLR', 'Part-load ratio', 'ratio', [0, 1], 0.6, 'derived', 'Sensible heating load divided by steady-state capacity; or compressor run-time fraction', 'PLFFPLR'));
       return list;
     },
     compute(m, op) {
@@ -341,24 +395,9 @@
       v.flags = { capft: a.outOfRange.length > 0, eirft: b.outOfRange.length > 0, capfff: c.outOfRange.length > 0, eirfff: d.outOfRange.length > 0, plf: pl.outOfRange.length > 0 };
       return v;
     },
-    outputs: [['P', 'Electric power', 'W'], ['Q', 'Heating delivered (gross)', 'W'], ['COP', 'COP at this load (gross)', 'cop'], ['Qfull', 'Full-load capacity', 'W'], ['COPfull', 'Full-load COP', 'cop'], ['rtf', 'Run-time fraction', 'r']],
-    equations(m) {
-      const r = m.rated, two = m.curves.capft.vars.length === 2;
-      const sx = two ? { x: 'T_{db,i}', y: 'T_{o,db}' } : { x: 'T_{o,db}' };
-      const sig = two ? 'T_{db,i},T_{o,db}' : 'T_{o,db}';
-      const q = r.capacity ? kw(r.capacity) + ' kW' : 'user-supplied';
-      const out = [];
-      out.push(E('Full-load (gross) heating capacity', 'Q = Q_{rated}\\,\\cdot\\,CAPFT(' + sig + ')\\,\\cdot\\,CAPFFF(ff)', 'Q_rated = ' + q + '. Gross: indoor fan heat not included.'));
-      out.push(curveBlock(m, 'capft', 'Capacity function of temperature (CAPFT)', sx, 'CAPFT'));
-      out.push(curveBlock(m, 'capfff', 'Capacity function of air flow fraction (CAPFFF)', { x: 'ff' }, 'CAPFFF'));
-      out.push(E('Energy input ratio', 'EIR = \\dfrac{1}{COP_{rated}}\\,\\cdot\\,EIRFT(' + sig + ')\\,\\cdot\\,EIRFFF(ff)', 'COP_rated = ' + (r.cop || 'user-supplied') + ' (gross).'));
-      out.push(curveBlock(m, 'eirft', 'EIR function of temperature (EIRFT)', sx, 'EIRFT'));
-      out.push(curveBlock(m, 'eirfff', 'EIR function of air flow fraction (EIRFFF)', { x: 'ff' }, 'EIRFFF'));
-      out.push(curveBlock(m, 'plf', 'Part-load fraction (PLF)', { x: 'PLR' }, 'PLF'));
-      out.push(E('Electric power', 'RTF=\\min\\!\\left(\\dfrac{PLR}{\\max(PLF,0.7)},1\\right),\\qquad P = Q\\,\\cdot\\,EIR\\,\\cdot\\,RTF', 'NOT included: defrost energy and frost capacity penalty (the defrost EIR curve is blank in the datasets), crankcase heater, supply fan and supplemental heat. Below roughly 5 C outdoor air real units will use more energy than shown.'));
-      out.push(E('Outputs', 'Q_{delivered} = Q\\cdot PLR,\\qquad COP = \\dfrac{Q_{delivered}}{P}', ''));
-      return out.filter(Boolean);
-    },
+    outputs: [['P', 'Electric power', 'W', 'P'], ['Q', 'Heating delivered', 'W', 'Q'], ['COP', 'COP', 'cop', 'COP'], ['Qfull', 'Full-load capacity', 'W', 'Q_{full}'], ['COPfull', 'Full-load COP', 'cop', 'COP_{full}'], ['rtf', 'Run-time fraction', 'r', 'RTF']],
+    symbols(m) { return dxSymbols(m); },
+    equations(m) { return dxEquations(m); },
     flow(m) { return dxCool.flow(m); },
   });
 
@@ -379,9 +418,9 @@
         list.push(M('Tdb', 'T_{db}', 'Entering air dry-bulb temperature', 'temp', rngK(cap, 'w'), 20, 'measured', 'Return-air dry-bulb sensor', 'Q_h, P_h'));
         list.push(M('Tw', 'T_{w,in}', 'Entering source-water temperature', 'temp', rngK(cap, 'x'), 20, 'measured', 'Source-loop supply temperature sensor', 'Q_h, P_h'));
       }
-      list.push(M('Vair', '\\dot V_{air}/\\dot V_{air,ref}', 'Air flow ratio (actual / rated)', 'ratio', lim(cap, 'y'), 1, 'measured', 'Supply-fan airflow or fan speed', 'all curves'));
-      list.push(M('Vw', '\\dot V_{w}/\\dot V_{w,ref}', 'Source-water flow ratio (actual / rated)', 'ratio', lim(cap, 'z'), 1, 'measured', 'Source-loop flow meter or pump speed', 'all curves'));
-      list.push(M('plr', 'PLR', 'Part-load ratio (run-time fraction)', 'ratio', [0, 1], 1, 'derived', 'Load / full-load capacity; or compressor duty cycle', 'P average'));
+      list.push(M('Vair', '\\dot V_{a}/\\dot V_{a,ref}', 'Air flow ratio', 'ratio', lim(cap, 'y'), 1, 'measured', 'Supply-fan airflow or fan speed', 'all curves'));
+      list.push(M('Vw', '\\dot V_{w}/\\dot V_{w,ref}', 'Water flow ratio', 'ratio', lim(cap, 'z'), 1, 'measured', 'Source-loop flow meter or pump speed', 'all curves'));
+      list.push(M('plr', 'PLR', 'Part-load ratio', 'ratio', [0, 1], 1, 'derived', 'Load / full-load capacity; or compressor duty cycle', 'P average'));
       return list;
     },
     defaults(m) {
@@ -415,21 +454,49 @@
       v.COP = v.Pfull > 0 ? v.Qfull / v.Pfull : null;
       v.COPfull = v.COP;
       v.Qsrc = cool ? v.Qfull + v.Pfull : v.Qfull - v.Pfull;
+      v.plr = op.plr;
       v.flags = { cap: a.outOfRange.length > 0 || a.outClamped, pwr: b.outOfRange.length > 0 || b.outClamped, sens: s ? s.outOfRange.length > 0 : false };
       return v;
     },
-    outputs: [['P', 'Electric power', 'W'], ['Q', 'Capacity delivered (total)', 'W'], ['COP', 'COP (full load)', 'cop'], ['Qfull', 'Full-load capacity', 'W'], ['Qsens', 'Full-load sensible capacity', 'W'], ['Qsrc', 'Source-water heat exchange', 'W']],
+    outputs: [['P', 'Electric power', 'W', 'P'], ['Q', 'Capacity delivered', 'W', 'Q'], ['COP', 'COP', 'cop', 'COP'], ['Qfull', 'Full-load capacity', 'W', 'Q_{full}'], ['Qsens', 'Full-load sensible capacity', 'W', 'Q_{sens}'], ['Qsrc', 'Source-water heat exchange', 'W', 'Q_{source}']],
+    symbols(m) {
+      const cool = m.mode === 'cooling';
+      return [
+        ['Q_{ref},\\ COP_{ref},\\ P_{ref}', 'Rated capacity, COP and power (P_ref = Q_ref / COP_ref)'],
+        [cool ? 'T_{wb},\\ T_{db}' : 'T_{db}', cool ? 'Entering air wet-bulb and dry-bulb temperature' : 'Entering air dry-bulb temperature'], ['T_{w,in}', 'Entering source-water temperature'],
+        ['\\dot V_a/\\dot V_{a,ref},\\ \\dot V_w/\\dot V_{w,ref}', 'Air and water flow ratios (actual / rated)'], ['f_Q,\\ f_P' + (cool ? ',\\ f_S' : ''), 'Capacity, power' + (cool ? ' and sensible-capacity' : '') + ' ratios from the curves (1 = rated)'],
+        ['Q_{full},\\ P_{full}', 'Full-load capacity and electric power'], ...(cool ? [['Q_{sens}', 'Full-load sensible capacity']] : []),
+        ['PLR', 'Part-load ratio = Q / Q_full (compressor duty cycle)'], ['Q,\\ P', 'Capacity delivered and electric power'], ['COP', 'COP = Q / P'], ['Q_{source}', 'Heat exchanged with the source water = Q + P (cooling) or Q - P (heating)'],
+      ];
+    },
     equations(m) {
       const cool = m.mode === 'cooling', r = m.rated;
       const out = [];
-      const sym = cool ? { w: 'T_{wb}/T_{ref}', x: 'T_{w}/T_{ref}', y: '\\dot V_{a}/\\dot V_{a,ref}', z: '\\dot V_{w}/\\dot V_{w,ref}' } : { w: 'T_{db}/T_{ref}', x: 'T_{w}/T_{ref}', y: '\\dot V_{a}/\\dot V_{a,ref}', z: '\\dot V_{w}/\\dot V_{w,ref}' };
-      const sym5 = { v: 'T_{db}/T_{ref}', w: 'T_{wb}/T_{ref}', x: 'T_{w}/T_{ref}', y: '\\dot V_{a}/\\dot V_{a,ref}', z: '\\dot V_{w}/\\dot V_{w,ref}' };
-      out.push(E('Normalised variables', 'T_{ref}=283.15\\ \\text{K},\\qquad \\dot V/\\dot V_{ref} = \\text{flow ratio}', 'Temperatures are divided by a reference temperature; flows by their rated values. Curves return a ratio to the rated value. (The EnergyPlus Engineering Reference states 283 K for the unitary equation-fit coil, whereas 283.15 K reproduces the rated points of this dataset more closely; the difference is small.)'));
-      out.push(E('Capacity and power', 'Q = Q_{ref}\\,\\cdot\\,f_Q,\\qquad P = P_{ref}\\,\\cdot\\,f_P,\\qquad P_{ref}=\\dfrac{Q_{ref}}{COP_{ref}}', 'Q_ref = ' + (r.capacity ? kw(r.capacity) + ' kW' : 'n/a') + ', COP_ref = ' + (r.cop ? f(r.cop) : 'n/a') + ' (' + (cool ? 'from catalogue EER' : 'catalogue COP') + ' at the rated point listed in the IDF header).'));
+      const sym = cool ? { w: 'T_{wb}/T_{ref}', x: 'T_{w,in}/T_{ref}', y: '\\dot V_{a}/\\dot V_{a,ref}', z: '\\dot V_{w}/\\dot V_{w,ref}' } : { w: 'T_{db}/T_{ref}', x: 'T_{w,in}/T_{ref}', y: '\\dot V_{a}/\\dot V_{a,ref}', z: '\\dot V_{w}/\\dot V_{w,ref}' };
+      const sym5 = { v: 'T_{db}/T_{ref}', w: 'T_{wb}/T_{ref}', x: 'T_{w,in}/T_{ref}', y: '\\dot V_{a}/\\dot V_{a,ref}', z: '\\dot V_{w}/\\dot V_{w,ref}' };
+      out.push(E('Normalised variables', 'T_{ref}=283.15\\ \\text{K},\\qquad \\dot V/\\dot V_{ref} = \\text{flow ratio}', 'Temperatures (in K) are divided by a reference temperature; flows by their rated values. Curves return a ratio to the rated value. (The EnergyPlus Engineering Reference states 283 K for the unitary equation-fit coil, whereas 283.15 K reproduces the rated points of this dataset more closely; the difference is small.)'));
+      out.push(E('Full-load capacity and power', 'Q_{full} = Q_{ref}\\,f_Q,\\qquad P_{full} = P_{ref}\\,f_P,\\qquad P_{ref}=\\dfrac{Q_{ref}}{COP_{ref}}', 'Q_ref = ' + (r.capacity ? kw(r.capacity) + ' kW' : 'n/a') + ', COP_ref = ' + (r.cop ? f(r.cop) : 'n/a') + ' (' + (cool ? 'from catalogue EER' : 'catalogue COP') + ' at the rated point listed in the IDF header).'));
+      {
+        const cp = m.curves.cap, pw = m.curves.pwr, se = m.curves.sens;
+        out.push(Object.assign(E('Flow ratios', '\\dfrac{\\dot V_{a}}{\\dot V_{a,ref}},\\qquad \\dfrac{\\dot V_{w}}{\\dot V_{w,ref}}',
+          'Actual air and source-water flow divided by the rated flows (sensors 3 and 5), inputs of every curve. The rated flows are not given in this dataset: take them from the catalogue.'), {
+          rows: [
+            ['Valid air flow ratio V_a / V_a,ref', rangeTxt(cp && cp.limits.y)],
+            ['Valid water flow ratio V_w / V_w,ref', rangeTxt(cp && cp.limits.z)],
+            ['f_Q output range (clamped to)', rangeTxt(cp && cp.outLimits)],
+            ['f_P output range (clamped to)', rangeTxt(pw && pw.outLimits)],
+            ...(cool && se ? [['f_S output range (clamped to)', rangeTxt(se.outLimits)]] : []),
+          ],
+        }));
+      }
       out.push(curveBlock(m, 'cap', cool ? 'Total cooling capacity ratio f_Q' : 'Heating capacity ratio f_Q', sym, 'f_Q'));
       out.push(curveBlock(m, 'pwr', cool ? 'Cooling power ratio f_P' : 'Heating power ratio f_P', sym, 'f_P'));
-      if (cool && m.curves.sens) out.push(curveBlock(m, 'sens', 'Sensible cooling capacity ratio f_S', sym5, 'f_S'));
-      out.push(E('Part load and outputs', 'P_{avg} = P\\cdot PLR,\\quad COP = \\dfrac{Q}{P},\\quad Q_{source} = ' + (cool ? 'Q + P' : 'Q - P'), 'The dataset contains no part-load-fraction curve for these coils; average power is scaled linearly with run-time fraction (assumption). Power covers the compressor only (no fan or pump).'));
+      if (cool && m.curves.sens) {
+        out.push(E('Full-load sensible capacity', 'Q_{sens} = Q_{ref}\\,f_S', 'The latent part is Q_full \u2212 Q_sens.'));
+        out.push(curveBlock(m, 'sens', 'Sensible cooling capacity ratio f_S', sym5, 'f_S'));
+      }
+      out.push(E('Part-load ratio (PLR)', 'PLR = \\dfrac{Q}{Q_{full}}', 'Fraction of the full-load capacity the unit has to deliver; since the dataset has no part-load-fraction curve, it equals the compressor duty cycle (assumption). PLR is an input of the model.'));
+      out.push(E('Delivered capacity, power and COP', 'Q = Q_{full}\\,PLR,\\qquad P = P_{full}\\,PLR,\\qquad COP = \\dfrac{Q}{P},\\qquad Q_{source} = ' + (cool ? 'Q + P' : 'Q - P'), 'Power covers the compressor only (no fan or pump). Q_source is the heat exchanged with the source water.'));
       return out.filter(Boolean);
     },
     flow(m) {
@@ -443,18 +510,18 @@
       inN('Tw', 'Entering source-water T', 'Tw', 'T');
       inN('Vair', 'Air flow ratio', 'Vair', 'r');
       inN('Vw', 'Water flow ratio', 'Vw', 'r');
-      inN('plr', 'Part-load ratio', 'plr', 'r');
+      inN('plr', 'Part-load ratio PLR = Q / Q_full', 'plr', 'r');
       nodes.push(
         N('norm', 'calc', 1, cool ? 1 : 0.5, 'Normalise temperatures: T[K] / 283.15', null, null, { text: () => 'T / 283.15 K' }),
-        N('par', 'par', 1, cool ? 4.3 : 3.5, 'Rated capacity, COP', null, null, { text: (m2) => kw(m2.rated.capacity || 0) + ' kW, COP ' + f(m2.rated.cop || 0) }),
+        N('par', 'par', 1, cool ? 4.3 : 3.5, 'Rated Q_ref, COP_ref', null, null, { text: (m2) => kw(m2.rated.capacity || 0) + ' kW, COP ' + f(m2.rated.cop || 0) }),
         N('cap', 'curve', 2, 0, 'Capacity ratio f_Q (4 inputs)', 'capf', 'r', { curve: 'cap' }),
         N('pwr', 'curve', 2, 1.3, 'Power ratio f_P (4 inputs)', 'pwrf', 'r', { curve: 'pwr' }),
-        N('Qfull', 'calc', 3, 0, 'Capacity = Qref x f_Q', 'Qfull', 'W'),
-        N('Pfull', 'calc', 3, 1.3, 'Power = Qref / COPref x f_P', 'Pfull', 'W'),
-        N('Q', 'out', 4, 0, 'Capacity x PLR', 'Q', 'W'),
-        N('P', 'out', 4, 1.3, 'Electric power = Power x PLR', 'P', 'W'),
+        N('Qfull', 'calc', 3, 0, 'Q_full = Q_ref x f_Q', 'Qfull', 'W'),
+        N('Pfull', 'calc', 3, 1.3, 'P_full = P_ref x f_P', 'Pfull', 'W'),
+        N('Q', 'out', 4, 0, 'Capacity Q = Q_full x PLR', 'Q', 'W'),
+        N('P', 'out', 4, 1.3, 'Electric power P = P_full x PLR', 'P', 'W'),
         N('COP', 'out', 5, 0.65, 'COP = Q / P', 'COP', 'cop'));
-      if (hasSens) nodes.push(N('sens', 'curve', 2, 2.6, 'Sensible ratio f_S (5 inputs)', 'sensf', 'r', { curve: 'sens' }), N('Qsens', 'calc', 3, 2.6, 'Sensible capacity (full load)', 'Qsens', 'W'));
+      if (hasSens) nodes.push(N('sens', 'curve', 2, 2.6, 'Sensible ratio f_S (5 inputs)', 'sensf', 'r', { curve: 'sens' }), N('Qsens', 'calc', 3, 2.6, 'Q_sens = Q_ref x f_S', 'Qsens', 'W'));
       edges.push(['Tdb', 'norm'], ['Tw', 'norm'], ['norm', 'cap'], ['norm', 'pwr'], ['Vair', 'cap'], ['Vw', 'cap'], ['Vair', 'pwr'], ['Vw', 'pwr'],
         ['cap', 'Qfull'], ['par', 'Qfull'], ['pwr', 'Pfull'], ['par', 'Pfull'], ['Qfull', 'Q'], ['plr', 'Q'], ['Pfull', 'P'], ['plr', 'P'], ['Q', 'COP'], ['P', 'COP']);
       if (cool) edges.push(['Twb', 'norm']);
@@ -464,6 +531,25 @@
   };
 
   const FAMILIES = { chillerEIR, chillerReformEIR, dxCool, dxHeat, w2a };
+
+  /* Input boxes in every flowchart take name and symbol from measurements(), so Measurements, Equations and Flowchart agree. */
+  const plainSym = (tex) => tex.replace(/\\mathit/g, '').replace(/\\dot V/g, 'V\u0307').replace(/\\dot m/g, 'm\u0307').replace(/\\ |\\,/g, ' ').replace(/_\{([^}]*)\}/g, '_$1').replace(/[{}\\]/g, '');
+  for (const fam of Object.values(FAMILIES)) {
+    const raw = fam.flow;
+    fam.flow = function (m) {
+      const fl = raw.call(this, m);
+      const ms = FAMILIES[m.family].measurements(m);
+      for (const n of fl.nodes) {
+        if (n.t !== 'in') continue;
+        const mm = ms.find((x) => x.key === (n.key === 'plrIn' ? 'plr' : n.key));
+        if (!mm) continue;
+        if (!/=/.test(n.label)) n.label = mm.name;
+        const ps = plainSym(mm.sym);
+        if (!n.label.includes(ps)) n.sym = ps;
+      }
+      return fl;
+    };
+  }
   const FAMILY_LABEL = { chillerEIR: 'Chiller - EIR', chillerReformEIR: 'Chiller - Reformulated EIR', dxCool: 'DX cooling coil', dxHeat: 'DX heating coil', w2a: 'Water-to-air heat pump' };
 
   /** Default operating point (including rated overrides) for a model */

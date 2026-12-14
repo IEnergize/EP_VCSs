@@ -164,3 +164,11 @@ button.copy { margin-left: 10px; font-weight: 400; }
 .example { display: flex; flex-direction: column; justify-content: flex-start; align-items: flex-start; }
 .tabs:empty { display: none; }
 .empty { padding-top: 40px; }
+
+.tabs .x { margin-left: 6px; font-size: 15px; } .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+#themeBtn { padding: 5px 8px; margin: 0; display: inline-flex; align-items: center; }
+#themeBtn svg { display: block; } #themeBtn .ic-sun { display: none; }
+:root[data-theme="dark"] #themeBtn .ic-sun { display: block; } :root[data-theme="dark"] #themeBtn .ic-moon { display: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) #themeBtn .ic-sun { display: block; } :root:not([data-theme="light"]) #themeBtn .ic-moon { display: none; } }
+.kpi .l sub, .legend sub { font-size: .75em; }

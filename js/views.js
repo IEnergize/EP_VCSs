@@ -65,7 +65,7 @@
   }
   function kpis(m, v) {
     const fam = FAMS[m.family];
-    const cells = fam.outputs.map(([k, l, u], i) => `<div class="kpi ${k === 'P' ? 'main-kpi' : ''}"><div class="v">${esc(App.fmtU(u, v[k]))}</div><div class="l">${esc(l)}</div></div>`);
+    const cells = fam.outputs.map(([k, l, u, sym]) => `<div class="kpi ${k === 'P' ? 'main-kpi' : ''}"><div class="v">${esc(App.fmtU(u, v[k]))}</div><div class="l">${esc(l)}${App.texPlain(sym) === l ? '' : ' ' + App.tex(sym)}</div></div>`);
     const bad = (v.P !== undefined && v.P <= 0 && (v.Q || 0) > 0) || (v.eirfplr !== undefined && v.eirfplr <= 0);
     return (bad ? '<div class="note warn" style="width:100%;margin:0 0 4px"><b>Non-physical result:</b> the fitted curve returns a value \u2264 0 at this operating point (typical for the Reformulated EIR PLR curve at low part-load and high condenser temperature). EnergyPlus would produce the same value; treat the result as outside the usable range of this fit.</div>' : '') + cells.join('');
   }
@@ -94,16 +94,39 @@
   };
 
   /* ================= Curves ================= */
-  /** three evenly spaced levels (avoiding a degenerate 0) plus the current operating value */
-  function seriesLevels(sm, cur) {
-    const lo = sm.type === 'ratio' && sm.min === 0 ? 0.25 * sm.max : sm.min, hi = sm.max;
-    const lv = [lo, (lo + hi) / 2, hi];
-    if (cur >= lo && cur <= hi && !lv.some((q) => Math.abs(q - cur) < 0.04 * (hi - lo))) lv.push(cur);
-    return lv.sort((a, b) => a - b);
+  /** "rated" value of a model variable (what the catalogue rating point uses), in the variable's own units */
+  function ratedValue(m, key) {
+    if (key === 'plr' || key === 'plrIn' || key === 'ff' || key === 'Vair' || key === 'Vw') return 1;      // full load, rated flows
+    const r = m.rated;
+    if (key === 'Tcl') return r.condT;
+    if (key === 'Tchw_in' && r.chwFlow && r.capacity) return r.chwLeaveT + r.capacity / (Families.RHO * Families.CP * r.chwFlow);
+    return Families.defaultOp(m)[key];
+  }
+  const ratedArg = (m, a) => { const val = ratedValue(m, a.key); return val === undefined || val === null ? null : (a.kind === 'Tn' ? (val + 273.15) / TREF : val); };
+  const TAG_ORDER = ['min', 'rated', 'max', 'current'];
+  /** The only series shown for a second axis: minimum, rated, maximum and the current operating value (levels that coincide are merged). */
+  function levelSet(lo, hi, rated, cur) {
+    const tol = 0.005 * (hi - lo), cl = (x) => Math.min(hi, Math.max(lo, x));
+    const items = [[lo, 'min']];
+    if (rated !== null && rated !== undefined && isFinite(rated)) items.push([cl(rated), 'rated']);
+    items.push([hi, 'max']);
+    if (cur !== null && cur !== undefined && isFinite(cur) && cur >= lo - 1e-9 && cur <= hi + 1e-9) items.push([cur, 'current']);
+    items.sort((p, q) => p[0] - q[0]);
+    const out = [];
+    for (const [val, tag] of items) { const last = out[out.length - 1]; if (last && Math.abs(last.v - val) <= tol) last.tags.push(tag); else out.push({ v: val, tags: [tag] }); }
+    out.forEach((o) => o.tags.sort((p, q) => TAG_ORDER.indexOf(p) - TAG_ORDER.indexOf(q)));
+    return out;
+  }
+  function levelStyle(tags) {
+    if (tags.includes('rated')) return { color: Charts.css('--s1'), dash: 'solid', width: 3 };
+    if (tags.includes('min')) return { color: Charts.css('--s2'), dash: 'dash', width: 2.2 };
+    if (tags.includes('max')) return { color: Charts.css('--s3'), dash: 'dot', width: 2.4 };
+    return { color: Charts.theme().text, dash: 'dashdot', width: 2 };
   }
   const outDef = (m, key) => FAMS[m.family].outputs.find((o) => o[0] === key) || FAMS[m.family].outputs[0];
   const yConv = (u, val) => (val === null || val === undefined || !isFinite(val) ? null : u === 'W' ? val / 1000 : u === 'T' ? App.dispT(val) : val);
-  const yLab = (o) => o[1] + (o[2] === 'W' ? ' (kW)' : o[2] === 'T' ? ' (' + App.tUnit() + ')' : o[2] === 'cop' ? '' : '');
+  const yLab = (o) => o[1] + ' ' + App.texHtml(o[3]) + (o[2] === 'W' ? ' (kW)' : o[2] === 'T' ? ' (' + App.tUnit() + ')' : '');
+  const axT = (x) => x.name + ' ' + App.texHtml(x.sym) + (unitOf(x) ? ' (' + unitOf(x) + ')' : '');
 
   App.views.curves = function (host, m) {
     host.innerHTML = `<div class="card" id="opcard"><h3 class="optitle"><span>Operating point <span class="muted small">(held fixed for variables that are not swept)</span></span><button class="link" data-toggle-op>Hide</button></h3><div id="op"></div></div>
@@ -123,9 +146,9 @@
       const ctl = $('#rctl', host);
       if (!ctl.dataset.built || ctl.dataset.loadmode !== op.loadMode) {
         const opt = (arr, cur, none) => (none ? `<option value="">${none}</option>` : '') + arr.map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
-        ctl.innerHTML = `<div class="ctl"><label>X axis</label><select id="rx">${opt(ms.map((q) => [q.key, q.name]), ui.x)}</select></div>
-          <div class="ctl"><label>Y axis</label><select id="ry">${opt(fam.outputs.map((o) => [o[0], o[1]]), ui.y)}</select></div>
-          <div class="ctl"><label>Series / second axis</label><select id="rs">${opt(ms.filter((q) => q.key !== ui.x).map((q) => [q.key, q.name]), ui.s, '(none)')}</select></div>
+        ctl.innerHTML = `<div class="ctl"><label>X axis</label><select id="rx">${opt(ms.map((q) => [q.key, q.name + ' (' + App.texPlain(q.sym) + ')']), ui.x)}</select></div>
+          <div class="ctl"><label>Y axis</label><select id="ry">${opt(fam.outputs.map((o) => [o[0], o[1] + ' (' + App.texPlain(o[3]) + ')']), ui.y)}</select></div>
+          <div class="ctl"><label>Series / second axis</label><select id="rs">${opt(ms.filter((q) => q.key !== ui.x).map((q) => [q.key, q.name + ' (' + App.texPlain(q.sym) + ')']), ui.s, '(none)')}</select></div>
           <div class="ctl"><label>View</label><select id="rv"><option value="lines" ${ui.view === 'lines' ? 'selected' : ''}>Lines</option><option value="heat" ${ui.view === 'heat' ? 'selected' : ''}>Contour map (X × series)</option></select></div>`;
         ctl.dataset.built = '1'; ctl.dataset.loadmode = op.loadMode;
         $('#rx', ctl).onchange = (e) => { ui.x = e.target.value; ctl.dataset.built = ''; resp(); };
@@ -143,15 +166,16 @@
         const z = ys.map((yv) => xs.map((xv) => calc(Object.assign({}, op, { [xm.key]: xv, [sm.key]: yv }))));
         data = [{ type: 'contour', x: xs.map(xD), y: ys.map((q) => toD(sm, q)), z, colorscale: 'Viridis', contours: { showlabels: true, labelfont: { size: 10, color: '#fff' } }, colorbar: { title: { text: yLab(od), side: 'right' } }, hovertemplate: '%{z:.3f}<extra></extra>' },
           { x: [xD(op[xm.key])], y: [toD(sm, op[sm.key])], mode: 'markers', marker: { size: 11, symbol: 'diamond', color: '#fff', line: { color: '#000', width: 2 } }, name: 'Current', showlegend: false }];
-        lay = Charts.layout({ x: xm.name + ' (' + (unitOf(xm) || '-') + ')', y: sm.name + ' (' + (unitOf(sm) || '-') + ')', legend: false, extra: { hovermode: 'closest' } });
+        lay = Charts.layout({ x: axT(xm), y: axT(sm), legend: false, extra: { hovermode: 'closest' } });
       } else {
-        const levels = sm ? seriesLevels(sm, op[sm.key]) : [null];
-        levels.forEach((lv, i) => {
-          const o2 = Object.assign({}, op); if (sm) o2[sm.key] = lv;
-          data.push({ x: xs.map(xD), y: xs.map((xv) => calc(Object.assign({}, o2, { [xm.key]: xv }))), mode: 'lines', line: { width: 2.2, color: Charts.seriesColor(i), dash: Charts.seriesDash(i) }, name: sm ? `${sm.name} = ${toD(sm, lv).toFixed(dp(sm))} ${unitOf(sm)}${lv === op[sm.key] ? ' (current)' : ''}` : od[1], hovertemplate: '%{y:.3f}' });
+        const levels = sm ? levelSet(sm.min, sm.max, ratedValue(m, sm.key), op[sm.key]) : [null];
+        levels.forEach((lv) => {
+          const o2 = Object.assign({}, op); if (sm) o2[sm.key] = lv.v;
+          const st = lv ? levelStyle(lv.tags) : { color: Charts.seriesColor(0), dash: 'solid', width: 2.4 };
+          data.push({ x: xs.map(xD), y: xs.map((xv) => calc(Object.assign({}, o2, { [xm.key]: xv }))), mode: 'lines', line: { width: st.width, color: st.color, dash: st.dash }, name: sm ? `${App.texHtml(sm.sym)} = ${toD(sm, lv.v).toFixed(dp(sm))} ${unitOf(sm)} (${lv.tags.join(', ')})` : od[1], hovertemplate: '%{y:.3f}' });
         });
         data.push(mark(op[xm.key], calc(op)));
-        lay = Charts.layout({ x: xm.name + ' (' + (unitOf(xm) || '-') + ')', y: yLab(od), extra: { hovermode: 'x unified' } });
+        lay = Charts.layout({ x: axT(xm), y: yLab(od), extra: { hovermode: 'x unified' } });
       }
       Charts.plot($('#resp', host), data, lay);
     };
@@ -171,9 +195,9 @@
     const c = m.curves[role], amap = App.argMap(m, role), n = c.vars.length;
     const key = 'cc:' + m.id + ':' + role;
     const ui = (S.ui[key] = S.ui[key] || { x: 0, s: n > 1 ? 1 : -1, view: 'lines' });
-    card.innerHTML = `<h3>${esc(App.ROLE_TITLE[role] || role)} <span class="muted small">${esc(c.name)} (${esc(c.type)})</span></h3>
-      <div class="toolbar"><div class="ctl"><label>X axis</label><select class="cx">${amap.map((a, i) => `<option value="${i}" ${ui.x === i ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
-      ${n > 1 ? `<div class="ctl"><label>Series / second axis</label><select class="cs"><option value="-1" ${ui.s < 0 ? 'selected' : ''}>(none)</option>${amap.map((a, i) => `<option value="${i}" ${ui.s === i ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
+    card.innerHTML = `<h3>${App.symHtml(App.ROLE_TITLE[role] || role)} <span class="muted small">IDF curve ${esc(c.name)} (${esc(c.type)})</span></h3>
+      <div class="toolbar"><div class="ctl"><label>X axis</label><select class="cx">${amap.map((a, i) => `<option value="${i}" ${ui.x === i ? 'selected' : ''}>${esc(App.axisName(a))}</option>`).join('')}</select></div>
+      ${n > 1 ? `<div class="ctl"><label>Series / second axis</label><select class="cs"><option value="-1" ${ui.s < 0 ? 'selected' : ''}>(none)</option>${amap.map((a, i) => `<option value="${i}" ${ui.s === i ? 'selected' : ''}>${esc(App.axisName(a))}</option>`).join('')}</select></div>
       <div class="ctl"><label>View</label><select class="cv"><option value="lines">Lines</option><option value="heat">Contour map</option><option value="surf">3-D surface</option></select></div>` : ''}</div>
       <div class="chart"></div><div class="small muted ch-note"></div>`;
     const draw = () => {
@@ -192,17 +216,18 @@
       const noteEl = $('.ch-note', card);
       const outTxt = c.outLimits ? ` Output limited to [${Curves.fmt(c.outLimits[0])}, ${Curves.fmt(c.outLimits[1])}].` : '';
       if (ui.view === 'lines' || n === 1 || si < 0) {
-        const levels = si >= 0 ? lin(lims[si][0], lims[si][1], 4) : [null];
-        levels.forEach((lv, k) => {
-          const mk = (xs, o) => xs.map((xv) => { const a = base.slice(); a[xi] = xv; if (si >= 0) a[si] = lv; return ev(a, o); });
-          const col = Charts.seriesColor(si >= 0 ? k : App.colorIdx(m));
-          const nm = si >= 0 ? `${amap[si].name} = ${D(si, lv).toFixed(amap[si].kind === 'r' ? 2 : 1)}` : c.name;
+        const levels = si >= 0 ? levelSet(lims[si][0], lims[si][1], ratedArg(m, amap[si]), base[si]) : [null];
+        levels.forEach((lv) => {
+          const mk = (xs, o) => xs.map((xv) => { const a = base.slice(); a[xi] = xv; if (si >= 0) a[si] = lv.v; return ev(a, o); });
+          const st = lv ? levelStyle(lv.tags) : { color: Charts.seriesColor(App.colorIdx(m)), dash: 'solid', width: 2.2 };
+          const col = st.color;
+          const nm = si >= 0 ? `${App.texHtml(amap[si].sym)} = ${D(si, lv.v).toFixed(amap[si].kind === 'r' ? 2 : 1)} (${lv.tags.join(', ')})` : c.name;
           const ext_ = { extrapolate: true, rawOut: true };
           data.push({ x: xsL.map((q) => D(xi, q)), y: mk(xsL, ext_), mode: 'lines', line: { dash: 'dot', color: col, width: 1.5 }, opacity: 0.55, showlegend: false, hoverinfo: 'skip' });
           data.push({ x: xsR.map((q) => D(xi, q)), y: mk(xsR, ext_), mode: 'lines', line: { dash: 'dot', color: col, width: 1.5 }, opacity: 0.55, showlegend: false, hoverinfo: 'skip' });
-          data.push({ x: xsIn.map((q) => D(xi, q)), y: mk(xsIn), mode: 'lines', line: { color: col, width: 2.2, dash: Charts.seriesDash(k) }, name: nm, hovertemplate: '%{y:.4f}' });
+          data.push({ x: xsIn.map((q) => D(xi, q)), y: mk(xsIn), mode: 'lines', line: { color: col, width: st.width, dash: st.dash }, name: nm, hovertemplate: '%{y:.4f}' });
         });
-        lay = Charts.layout({ x: App.axisLabel(amap[xi]), y: App.ROLE_TITLE[role] || role, legend: si >= 0, shapes: [Charts.rangeShape(D(xi, xlo), D(xi, xhi))] });
+        lay = Charts.layout({ x: App.axisLabel(amap[xi]), y: App.symHtml(App.ROLE_ABBR[role] || role), legend: si >= 0, shapes: [Charts.rangeShape(D(xi, xlo), D(xi, xhi))] });
         noteEl.innerHTML = 'Shaded band = fitted input range; dotted = extrapolation beyond it (EnergyPlus clamps inputs there).' + outTxt + (n > 2 ? ' Other inputs held at the operating point.' : '');
       } else {
         const [ylo, yhi] = lims[si];
@@ -211,7 +236,7 @@
         const X = xs.map((q) => D(xi, q)), Y = ys.map((q) => D(si, q));
         if (ui.view === 'surf') {
           data = [{ type: 'surface', x: X, y: Y, z, colorscale: 'Viridis', showscale: false, hovertemplate: 'x=%{x:.2f}<br>y=%{y:.2f}<br>value=%{z:.4f}<extra></extra>' }];
-          lay = Charts.layout({ legend: false, extra: { margin: { l: 0, r: 0, t: 0, b: 0 }, scene: { xaxis: { title: App.axisLabel(amap[xi]) }, yaxis: { title: App.axisLabel(amap[si]) }, zaxis: { title: App.ROLE_TITLE[role] || role } } } });
+          lay = Charts.layout({ legend: false, extra: { margin: { l: 0, r: 0, t: 0, b: 0 }, scene: { xaxis: { title: App.axisLabel(amap[xi]) }, yaxis: { title: App.axisLabel(amap[si]) }, zaxis: { title: App.symHtml(App.ROLE_ABBR[role] || role) } } } });
         } else {
           data = [{ type: 'contour', x: X, y: Y, z, colorscale: 'Viridis', contours: { showlabels: true, labelfont: { size: 10, color: '#fff' } }, colorbar: { thickness: 12 }, hovertemplate: '%{z:.4f}<extra></extra>' }];
           lay = Charts.layout({ x: App.axisLabel(amap[xi]), y: App.axisLabel(amap[si]), legend: false, extra: { hovermode: 'closest' } });
@@ -233,7 +258,7 @@
     plr: ['Part-load ratio', (m) => (m.kind === 'chiller' ? 'plrIn' : 'plr')],
     flow: ['Air flow fraction (coils / heat pumps)', (m) => (m.family === 'dxCool' || m.family === 'dxHeat' ? 'ff' : m.family === 'w2a' ? 'Vair' : null)],
   };
-  const YOPTS = [['P', 'Electric power (kW)'], ['Pn', 'Electric power per kW of rated capacity'], ['Q', 'Capacity delivered (kW)'], ['COP', 'COP']];
+  const YOPTS = [['P', 'Electric power P (kW)'], ['Pn', 'Power per rated capacity P / Q_rated (kW/kW)'], ['Q', 'Capacity delivered Q (kW)'], ['COP', 'COP']];
 
   App.views.compare = function (host) {
     const models = S.sel.map(App.getModel);
@@ -246,7 +271,7 @@
     host.innerHTML = `
       ${fams.size > 1 || cools.size > 1 ? '<div class="note warn">The selected models use <b>different model forms</b>' + (cools.size > 1 ? ' and include both cooling and heating units' : '') + '. Compare them through the common axes below (temperature on the heat-rejection / load side, part-load ratio) and through COP or power per kW of rated capacity, not absolute curve values.</div>' : ''}
       <div class="subnav"><button data-jump="cmp-models">Models</button><button data-jump="cmp-resp">Response</button><button data-jump="cmp-curves">Curves</button><button data-jump="cmp-flows">Flowcharts</button></div>
-      <div class="card" id="cmp-models"><h3>Selected models</h3><div class="scroll-x"><table class="data"><tr><th>Model</th><th>Type</th><th>Dataset</th><th class="num">Rated capacity</th><th class="num">Rated COP</th><th>Compressor</th><th>Refrigerant</th><th>Unloading</th><th class="num">P at op. point</th><th class="num">COP at op. point</th></tr>
+      <div class="card" id="cmp-models"><h3>Selected models</h3><div class="scroll-x"><table class="data"><tr><th>Model</th><th>Type</th><th>Dataset</th><th class="num">Rated capacity<br>Q<sub>ref</sub> / Q<sub>rated</sub></th><th class="num">Rated COP<br>COP<sub>ref</sub> / COP<sub>rated</sub></th><th>Compressor</th><th>Refrigerant</th><th>Unloading</th><th class="num">P at operating point</th><th class="num">COP at operating point</th></tr>
       ${models.map((m, i) => { const v = safe(() => App.compute(m), {}); return `<tr><td><i class="swatch" style="background:${Charts.seriesColor(i)}"></i>${esc(m.name)}</td><td>${esc(Families.FAMILY_LABEL[m.family])}${m.stage && m.stage !== 'single speed' ? ' (' + esc(m.stage) + ')' : ''}</td><td>${esc(m.dataset.replace('.idf', ''))}</td><td class="num">${m.rated.capacity ? App.kw(m.rated.capacity) : '–'}</td><td class="num">${m.rated.cop ? (+m.rated.cop).toFixed(2) : '–'}</td><td>${esc(metaVal(m, ['Compressor Type']))}</td><td>${esc(metaVal(m, ['Refrigerant']))}</td><td>${esc(metaVal(m, ['Unloading Mechanism']))}</td><td class="num">${App.fmtU('W', v.P)}</td><td class="num">${App.fmtU('cop', v.COP)}</td></tr>`; }).join('')}</table></div></div>
       <div class="card" id="cmp-resp"><h3>Response comparison</h3>
         <div class="toolbar"><div class="ctl" style="min-width:260px"><label>X axis (same quantity for every model)</label><select id="csem">${Object.entries(SEM).map(([k, [l]]) => `<option value="${k}" ${ui.sem === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
@@ -283,7 +308,7 @@
       const sample = models.find((m) => SEM[ui.sem][1](m));
       const xm0 = sample ? FAMS[sample.family].measurements(sample).find((q) => q.key === SEM[ui.sem][1](sample)) : null;
       const unitTxt = xm0 ? (xm0.type === 'temp' ? ' (' + App.tUnit() + ')' : '') : '';
-      Charts.plot($('#cresp', host), data, Charts.layout({ x: SEM[ui.sem][0].split(' (')[0] + unitTxt, y: yo[1], extra: { hovermode: 'x unified' } }));
+      Charts.plot($('#cresp', host), data, Charts.layout({ x: SEM[ui.sem][0].split(' (')[0] + unitTxt, y: App.symHtml(yo[1]), extra: { hovermode: 'x unified' } }));
       $('#cnote', host).innerHTML = 'Each model is swept over its own fitted range; all other variables stay at that model\'s operating point (default: rated conditions; edit via the Flowchart or Curves tab). Chillers use the load-fraction input.' +
         (ui.y === 'Pn' ? ' Normalised power = electric power / rated capacity (a unit-size-independent view; lower is better).' : '') +
         (ui.sem === 'src' ? ' Note the temperature meaning differs: water temperature for water-cooled chillers and water-source units, outdoor air for air-cooled equipment.' : '') + (skipped.length ? ' <b>Not shown (no such input):</b> ' + esc(skipped.join(', ')) + '.' : '');
@@ -300,7 +325,7 @@
         data.push({ x: xs.map((q) => App.toDisp(amap[xi].kind, q)), y: xs.map((xv) => { const a = base.slice(); a[xi] = xv; return Curves.value(c, a); }), mode: 'lines', name: m.name, line: { color: Charts.seriesColor(i), width: 2.4, dash: Charts.seriesDash(i) }, hovertemplate: '%{y:.4f}' });
         names.add(App.axisLabel(amap[xi])); if (!lab) lab = App.axisLabel(amap[xi]);
       });
-      Charts.plot($('#ccurve', host), data, Charts.layout({ x: names.size > 1 ? 'X input (meaning differs by model, see note)' : lab, y: App.ROLE_TITLE[ui.role] || ui.role, extra: { hovermode: 'x unified' } }));
+      Charts.plot($('#ccurve', host), data, Charts.layout({ x: names.size > 1 ? 'X input (meaning differs by model, see note)' : lab, y: App.symHtml(App.ROLE_ABBR[ui.role] || ui.role), extra: { hovermode: 'x unified' } }));
       $('#ccnote', host).innerHTML = (names.size > 1 ? '<b>X-axis meaning differs:</b> ' + esc([...names].join(' / ')) + '. ' : '') + 'Other inputs of each curve are held at that model\'s operating point; each line spans the model\'s own fitted range. Curves are ratios (1.0 = rated).';
       // coefficient table
       const maxN = Math.max(...rm.map((m) => m.curves[ui.role].coeffs.length));

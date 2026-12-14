@@ -47,11 +47,11 @@
     s += P('M150,131 L310,131 L310,209 L371,209', 'sc-wire', 'ahE');
     const S = [];
     S.push({ n: 1, ax: 275, ay: 262, bx: 275, by: 232, side: 't', label: 'T chw,l', keys: ['Tchw_s'], role: 'input', title: 'Leaving (supply) chilled-water temperature',
-      where: 'Evaporator outlet pipe: immersion well or strap-on RTD, at least 5 pipe diameters downstream of the evaporator nozzle.', measures: 'T_{chw,l}',
-      why: 'Argument of CAPFT and EIRFT (the chilled-water set-point is what the capacity curve uses).', notes: 'Matched RTD pair with sensor 2 for a good \u0394T (typical \u00B10.05\u20130.1 K).' });
+      where: 'Evaporator outlet pipe: immersion well or strap-on RTD, at least 5 pipe diameters downstream of the evaporator nozzle.', measures: reform ? 'T_{chw,l}' : 'T_{chw,s}',
+      why: reform ? 'Argument of CAPFT and EIRFT.' : 'The set-point T_chw,s (or the measured leaving temperature) is the argument of CAPFT and EIRFT.', notes: 'Matched RTD pair with sensor 2 for a good \u0394T (typical \u00B10.05\u20130.1 K).' });
     S.push({ n: 2, ax: 275, ay: 306, bx: 275, by: 336, side: 'b', label: 'T chw,e', keys: ['Tchw_in'], role: 'load', title: 'Entering (return) chilled-water temperature',
       where: 'Evaporator inlet pipe, same type of probe as sensor 1.', measures: 'T_{chw,e}',
-      why: 'With sensor 3 gives the cooling load Q = \u03C1 c\u209A V\u0307 (T_e \u2212 T_l), hence the part-load ratio.', notes: 'Use the same make and calibration as sensor 1.' });
+      why: 'With sensor 3 gives the cooling load Q_evap = \u03C1 c_p V_chw (T_chw,e \u2212 T_chw,l), hence PLR = Q_evap / Q_avail.', notes: 'Use the same make and calibration as sensor 1.' });
     S.push({ n: 3, ax: 215, ay: 306, bx: 215, by: 336, side: 'b', label: 'V\u0307 chw', keys: ['Vchw'], role: 'load', title: 'Chilled-water flow',
       where: 'Evaporator inlet or outlet pipe with a straight run (about 10 D upstream, 5 D downstream); ultrasonic or magnetic meter.', measures: '\\dot V_{chw}',
       why: 'Cooling load (see sensor 2) and, for calibration, measured capacity.', notes: 'Typical \u00B11 % of reading.' });
@@ -73,7 +73,7 @@
         why: reform ? 'Starting point of the iteration for the leaving condenser temperature.' : 'Argument of CAPFT and EIRFT.', notes: 'At least 5 pipe diameters after any valve or pump.' });
       S.push({ n: 5, ax: 665, ay: 160, bx: 665, by: 190, side: 'b', label: 'V\u0307 cond', keys: ['Vcond'], role: reform ? 'input' : 'verify', title: 'Condenser-water flow',
         where: 'Condenser inlet or outlet pipe with a straight run; ultrasonic or magnetic meter.', measures: '\\dot V_{cond}',
-        why: reform ? 'Needed for T_cond,l = T_cond,e + Q_cond / (\u1E41 c\u209A) in the Reformulated model.' : 'Not used by the EIR curves; needed to verify heat rejection (Q_cond) and for calibration.', notes: 'Typical \u00B11 %.' });
+        why: reform ? 'Needed for T_cond,l = T_cond,e + Q_cond / (m_cond c_p) in the Reformulated model.' : 'Not used by the EIR curves; needed to verify heat rejection (Q_cond) and for calibration.', notes: 'Typical \u00B11 %.' });
       S.push({ n: 6, ax: 715, ay: 126, bx: 715, by: 98, side: 't', label: 'T cond,l', keys: [], role: 'verify', title: 'Leaving condenser-water temperature',
         where: 'Condenser outlet pipe (to the tower).', measures: 'T_{cond,l}',
         why: reform ? 'Predicted by the model; compare with the measurement to verify.' : 'Heat balance check: Q_cond = P + Q_evap; needed to calibrate Reformulated curves.', notes: 'Matched pair with sensor 4.' });
@@ -113,9 +113,9 @@
       notes: heat ? 'Typical \u00B10.1 K.' : 'RH sensor \u00B12 % RH is the limiting accuracy for wet-bulb.' });
     S.push({ n: 2, ax: 340, ay: 292, bx: 340, by: 328, side: 'b', label: heat ? ['T db', 'supply air'] : ['T, RH', 'coil leaving'], keys: [], role: 'verify', title: heat ? 'Supply air temperature' : 'Leaving-coil air temperature and humidity',
       where: heat ? 'Downstream of the indoor coil/fan, averaging grid, clear of the electric strip heaters.' : 'Immediately downstream of the coil (before the fan), averaging grid.', measures: heat ? 'T_{sup}' : 'T_{sup},\\ RH_{sup}',
-      why: heat ? 'With airflow gives measured heating capacity Q = \u1E41 c\u209A (T_sup \u2212 T_ret).' : 'With airflow gives measured total capacity Q = \u1E41 (h_ret \u2212 h_sup); needed to fit CAPFT and the sensible/latent split.', notes: 'Capacity accuracy is dominated by \u0394T or \u0394h and airflow.' });
+      why: heat ? 'With airflow gives the measured heating capacity Q = m_air c_p (T_sup \u2212 T_ret) (at full load Q_full).' : 'With airflow gives the measured capacity Q = m_air (h_ret \u2212 h_sup) (at full load Q_full); needed to fit CAPFT and the sensible/latent split.', notes: 'Capacity accuracy is dominated by \u0394T or \u0394h and airflow.' });
     S.push({ n: 3, ax: 540, ay: 292, bx: 540, by: 328, side: 'b', label: 'V\u0307 air', keys: ['ff'], role: 'input', title: 'Supply air flow',
-      where: 'Supply duct: airflow measuring station / traverse, or fan speed and a fan curve, or pressure drop across the coil.', measures: 'ff = \\dot V / \\dot V_{rated}',
+      where: 'Supply duct: airflow measuring station / traverse, or fan speed and a fan curve, or pressure drop across the coil.', measures: '\\mathit{ff} = \\dot V_{a} / \\dot V_{a,rated}',
       why: 'Flow fraction for CAPFFF and EIRFFF; also converts air \u0394T / \u0394h into capacity.', notes: 'If the unit is constant volume, a one-off commissioning measurement is enough (ff = 1).' });
     S.push({ n: 4, ax: 150, ay: 127, bx: 150, by: 168, side: 'b', label: heat ? ['T o,db', '(shielded)'] : ['T o,db', '(shielded)'], keys: ['Todb'], role: 'input', title: 'Outdoor air dry-bulb temperature',
       where: 'At the outdoor coil air inlet: shaded, radiation-shielded, clear of the warm discharge air.', measures: 'T_{o,db}',
@@ -156,15 +156,15 @@
     S.push({ n: 1, ax: 215, ay: 292, bx: 215, by: 328, side: 'b', label: cool ? ['T, RH', 'return air'] : ['T db', 'return air'], keys: cool ? ['Twb', 'Tdb'] : ['Tdb'], role: 'input', title: cool ? 'Entering air dry-bulb and humidity' : 'Entering air dry-bulb temperature',
       where: 'Return duct upstream of the coil, averaging grid of sensors.', measures: cool ? 'T_{db},\\ T_{wb}' : 'T_{db}', why: cool ? 'Wet-bulb (from T and RH) and dry-bulb enter the capacity, power and sensible curves.' : 'Argument of the heating capacity and power curves.', notes: cool ? 'RH accuracy limits the wet-bulb accuracy (\u00B12 % RH typical).' : 'Typical \u00B10.1 K.' });
     S.push({ n: 2, ax: 340, ay: 292, bx: 340, by: 328, side: 'b', label: cool ? ['T, RH', 'coil leaving'] : ['T db', 'supply air'], keys: [], role: 'verify', title: 'Leaving air temperature' + (cool ? ' and humidity' : ''),
-      where: 'Immediately after the coil, averaging grid.', measures: cool ? 'T_{sup},\\ RH_{sup}' : 'T_{sup}', why: 'Air-side capacity (total and sensible) for calibration: ' + (cool ? 'Q = \u1E41 (h_ret \u2212 h_sup), Q_sens = \u1E41 c\u209A \u0394T.' : 'Q = \u1E41 c\u209A \u0394T.'), notes: 'Needed to fit the capacity' + (cool ? ' and sensible-capacity' : '') + ' curves.' });
+      where: 'Immediately after the coil, averaging grid.', measures: cool ? 'T_{sup},\\ RH_{sup}' : 'T_{sup}', why: 'Air-side capacity (total and sensible) for calibration: ' + (cool ? 'Q_full = m_air (h_ret \u2212 h_sup), Q_sens = m_air c_p \u0394T.' : 'Q_full = m_air c_p \u0394T.'), notes: 'Needed to fit the capacity' + (cool ? ' and sensible-capacity' : '') + ' curves.' });
     S.push({ n: 3, ax: 560, ay: 292, bx: 560, by: 328, side: 'b', label: 'V\u0307 air', keys: ['Vair'], role: 'input', title: 'Supply air flow',
-      where: 'Supply duct: airflow station / traverse, or fan speed with a fan curve.', measures: '\\dot V_{air} / \\dot V_{air,ref}', why: 'Normalised air-flow input of every curve.', notes: 'The dataset does not list the rated flow; take it from the catalogue.' });
+      where: 'Supply duct: airflow station / traverse, or fan speed with a fan curve.', measures: '\\dot V_{a} / \\dot V_{a,ref}', why: 'Normalised air-flow input of every curve.', notes: 'The dataset does not list the rated flow; take it from the catalogue.' });
     S.push({ n: 4, ax: 710, ay: 150, bx: 710, by: 186, side: 'b', label: 'T w,in', keys: ['Tw'], role: 'input', title: 'Entering source-water temperature',
       where: 'Water inlet pipe to the unit, immersion well or strap-on RTD.', measures: 'T_{w,in}', why: 'Normalised water-temperature input of every curve.', notes: 'For ground loops record the antifreeze concentration (the curves here assume 15 % methanol).' });
     S.push({ n: 5, ax: 760, ay: 150, bx: 760, by: 186, side: 'b', label: 'V\u0307 w', keys: ['Vw'], role: 'input', title: 'Source-water flow',
       where: 'Water pipe with a straight run; magnetic or ultrasonic meter.', measures: '\\dot V_{w} / \\dot V_{w,ref}', why: 'Normalised water-flow input of every curve; also the water-side heat balance.', notes: 'Typical \u00B11 %.' });
     S.push({ n: 6, ax: 710, ay: 126, bx: 710, by: 94, side: 't', label: 'T w,out', keys: [], role: 'verify', title: 'Leaving source-water temperature',
-      where: 'Water outlet pipe from the unit.', measures: 'T_{w,out}', why: 'Water-side heat balance Q_w = \u03C1 c\u209A V\u0307 (T_out \u2212 T_in), cross-checks the air-side capacity.', notes: 'Matched pair with sensor 4.' });
+      where: 'Water outlet pipe from the unit.', measures: 'T_{w,out}', why: 'Water-side heat balance Q_source = \u03C1 c_p V_w (T_w,out \u2212 T_w,in), cross-checks the air-side capacity.', notes: 'Matched pair with sensor 4.' });
     S.push({ n: 7, ax: 650, ay: 259, bx: 650, by: 232, side: 't', label: 'kW', keys: [], role: 'power', title: 'Compressor electrical power',
       where: 'Compressor feed, true-RMS kW meter.', measures: 'P', why: 'The model output; log it to calibrate or verify the prediction.', notes: 'Exclude the supply fan and the source-loop pump (or log them separately).' });
     S.push({ n: 8, ax: 498, ay: 203, bx: 452, by: 190, side: 't', label: 'run status', keys: ['plr'], role: 'load', title: 'Compressor run status', where: 'Compressor contactor auxiliary contact.', measures: 'PLR', why: 'Duty cycle for average power at part load.', notes: 'These datasets have no part-load curve, so average power is scaled by the duty cycle.' });
@@ -177,10 +177,10 @@
     if (f === 'chillerEIR' || f === 'chillerReformEIR') return {
       steps: [
         'Run at steady state and log all sensors (averaged over 5\u201315 min per point).',
-        'Full-load temperature sweep: vary the leaving chilled-water temperature and the ' + (f === 'chillerReformEIR' ? 'leaving' : (/air/i.test(m.rated.condenserType) ? 'outdoor air' : 'entering condenser water')) + ' temperature over the valid ranges (Measurements table). Capacity ratio = Q / Q_ref, EIR ratio = (P / Q) \u00B7 COP_ref.',
-        'Part-load sweep: at fixed temperatures vary the load from the minimum to 100 %. EIRFPLR = (P / Q) / (P / Q at PLR = 1).',
+        'Full-load temperature sweep: vary the leaving chilled-water temperature and the ' + (f === 'chillerReformEIR' ? 'leaving' : (/air/i.test(m.rated.condenserType) ? 'outdoor air' : 'entering condenser water')) + ' temperature over the valid ranges (Measurements table). CAPFT = Q_evap / Q_ref and EIRFT = (P / Q_evap) \u00B7 COP_ref at full load.',
+        'Part-load sweep: at fixed temperatures vary the load from the minimum to 100 %. EIRFPLR = (P / Q_evap) / (P / Q_evap at PLR = 1).',
         'Fit each curve by least squares and check the residuals (EnergyPlus CurveFitTool does this).'],
-      eq: ['Q = \\rho\\,c_p\\,\\dot V_{chw}\\,(T_{chw,e}-T_{chw,l})', 'CAPFT = \\dfrac{Q}{Q_{ref}},\\qquad EIRFT = \\dfrac{P/Q}{1/COP_{ref}}\\bigg|_{PLR=1},\\qquad EIRFPLR = \\dfrac{P/Q}{(P/Q)_{PLR=1}}'] };
+      eq: ['Q_{evap} = \\rho\\,c_p\\,\\dot V_{chw}\\,(T_{chw,e}-T_{chw,l})', 'CAPFT = \\dfrac{Q_{evap}}{Q_{ref}},\\qquad EIRFT = \\dfrac{P/Q_{evap}}{1/COP_{ref}}\\bigg|_{PLR=1},\\qquad EIRFPLR = \\dfrac{P/Q_{evap}}{(P/Q_{evap})_{PLR=1}}'] };
     if (f === 'dxCool' || f === 'dxHeat') return {
       steps: [
         'Run at steady state (compressor on continuously) and log all sensors; subtract the supply-fan power from the measured electrical power to get "gross" values.',
@@ -188,15 +188,15 @@
         'Air-flow sweep at rated temperatures for CAPFFF and EIRFFF (about 75\u2013125 % of rated flow).',
         'Cycling test: log the compressor on/off times and power to get PLF vs. PLR.',
         'Fit the curves by least squares.'],
-      eq: [f === 'dxCool' ? 'Q = \\dot m_{air}\\,(h_{ret}-h_{sup})' : 'Q = \\dot m_{air}\\,c_p\\,(T_{sup}-T_{ret})', 'CAPFT = \\dfrac{Q}{Q_{rated}},\\qquad EIRFT = \\dfrac{P/Q}{1/COP_{rated}},\\qquad PLF = \\dfrac{PLR}{RTF}'] };
+      eq: [f === 'dxCool' ? 'Q_{full} = \\dot m_{air}\\,(h_{ret}-h_{sup})' : 'Q_{full} = \\dot m_{air}\\,c_p\\,(T_{sup}-T_{ret})', 'CAPFT\\cdot CAPFFF = \\dfrac{Q_{full}}{Q_{rated}},\\qquad EIRFT\\cdot EIRFFF = \\dfrac{P_{full}}{Q_{full}}\\,COP_{rated},\\qquad PLF = \\dfrac{PLR}{RTF}'] };
     return {
       steps: [
         'Run at steady state and log all sensors; the curves are linear so a designed experiment (e.g. a factorial over the four inputs) is enough.',
         'Vary entering air temperature(s), entering water temperature, air flow and water flow over the valid ranges.',
         'Check the air-side and water-side capacities agree (heat balance) before fitting.',
         'Fit the linear coefficients by multiple linear regression on the normalised variables.'],
-      eq: ['Q_{air} = \\dot m_{air}\\,(h_{ret}-h_{sup}),\\qquad Q_{w} = \\rho\\,c_p\\,\\dot V_w\\,(T_{w,out}-T_{w,in})' + (m.mode === 'cooling' ? '\\ \\text{(= Q + P)}' : '\\ \\text{(= Q - P)}'),
-        'f_Q = \\dfrac{Q}{Q_{ref}},\\qquad f_P = \\dfrac{P}{P_{ref}},\\qquad \\text{inputs: } T/283.15,\\ \\dot V/\\dot V_{ref}'] };
+      eq: ['Q_{full} = \\dot m_{air}\\,(h_{ret}-h_{sup}),\\qquad Q_{source} = \\rho\\,c_p\\,\\dot V_w\\,(T_{w,out}-T_{w,in}) = Q_{full}' + (m.mode === 'cooling' ? ' + P_{full}' : ' - P_{full}'),
+        'f_Q = \\dfrac{Q_{full}}{Q_{ref}},\\qquad f_P = \\dfrac{P_{full}}{P_{ref}},\\qquad \\text{inputs: } T/283.15,\\ \\dot V/\\dot V_{ref}'] };
   }
 
   function build(m, keys) {
